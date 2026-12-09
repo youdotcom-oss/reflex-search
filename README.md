@@ -10,7 +10,7 @@ Sans-I/O Rust SDK, C-ABI shared library (`libreflex_search`), and reference Mode
 ## Architecture & Capabilities
 
 `reflex-search` separates pure CPU inference, ranking, BM25 windowing, SSRF validation, ZDR-safe caching, and adapter calibration from network transport I/O (`search_plan` / `search_reduce` and `extract_plan` / `extract_reduce`), so the exact same engine runs inside:
-1. **Rust applications** (`rlib` crate `reflex_search`),
+1. **Rust applications** (`cargo add youdotcom-reflex-search` — library module `reflex_search`),
 2. **Python, TypeScript/Bun, Go, or C/C++ gateways** (`cdylib` shared library `libreflex_search.{so,dylib,dll}` — see [`include/reflex_search.h`](./include/reflex_search.h)), and
 3. **Standalone MCP clients** ([`examples/reflex-mcp-stdio`](./examples/reflex-mcp-stdio) built on [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk)).
 
@@ -28,7 +28,13 @@ Sans-I/O Rust SDK, C-ABI shared library (`libreflex_search`), and reference Mode
 
 ## Quickstart
 
-### 1. Build Library, Shared `cdylib`, & Reference `stdio` MCP Server
+### 1. Add Crate or Build Workspace
+
+```bash
+cargo add youdotcom-reflex-search
+```
+
+Or build the full workspace (`rlib`, C-ABI `cdylib`, and `reflex-mcp-stdio`) from source:
 
 ```bash
 cargo build --workspace --release

@@ -21,13 +21,13 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0"
-reflex-search = { path = "../.." }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rmcp = { version = "3.12", features = ["server", "transport-io", "schemars"] }
 schemars = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.43", features = ["macros", "rt-multi-thread", "io-std", "io-util", "sync", "time", "net", "fs"] }
+youdotcom-reflex-search = { path = "../../", version = "0.4.6" }
 
 [dev-dependencies]
 rmcp = { version = "3.12", features = ["server", "client", "transport-io", "transport-child-process", "transport-async-rw", "schemars"] }

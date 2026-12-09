@@ -3,7 +3,7 @@ members = [".", "examples/reflex-mcp-stdio"]
 resolver = "3"
 
 [package]
-name = "reflex-search"
+name = "youdotcom-reflex-search"
 version = "0.4.6"
 edition = "2024"
 rust-version = "1.89"
