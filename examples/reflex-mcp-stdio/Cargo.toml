@@ -1,0 +1,34 @@
+[package]
+name = "reflex-mcp-stdio"
+version = "0.4.6"
+edition = "2024"
+rust-version = "1.88"
+description = "Reference stdio MCP server for You.com reflex-search, reflex-extract, and you-calibrate built on reflex-search"
+license = "MIT"
+repository = "https://github.com/youdotcom-oss/reflex-search"
+homepage = "https://github.com/youdotcom-oss/reflex-search"
+readme = "README.md"
+keywords = ["mcp", "search", "you", "stdio", "agent"]
+categories = ["command-line-utilities", "api-bindings"]
+
+[lib]
+name = "reflex_mcp_stdio"
+path = "src/lib.rs"
+
+[[bin]]
+name = "reflex-mcp-stdio"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+reflex-search = { path = "../.." }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rmcp = { version = "3.12", features = ["server", "transport-io", "schemars"] }
+schemars = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = ["macros", "rt-multi-thread", "io-std", "io-util", "sync", "time", "net", "fs"] }
+
+[dev-dependencies]
+rmcp = { version = "3.12", features = ["server", "client", "transport-io", "transport-child-process", "transport-async-rw", "schemars"] }
+tokio = { version = "1.43", features = ["full"] }

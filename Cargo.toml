@@ -1,0 +1,38 @@
+[workspace]
+members = [".", "examples/reflex-mcp-stdio"]
+resolver = "3"
+
+[package]
+name = "reflex-search"
+version = "0.4.6"
+edition = "2024"
+rust-version = "1.88"
+description = "Sans-I/O Rust SDK and C-ABI shared library for You.com Reflex Search, Extract, and Stateless System-1 Adapter Calibration"
+license = "MIT"
+repository = "https://github.com/youdotcom-oss/reflex-search"
+homepage = "https://github.com/youdotcom-oss/reflex-search"
+readme = "README.md"
+keywords = ["search", "mcp", "reranking", "calibration", "you"]
+categories = ["science", "text-processing", "api-bindings"]
+
+[lib]
+name = "reflex_search"
+crate-type = ["rlib", "cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+flate2 = "1.1"
+hmac = "0.12"
+memmap2 = "0.9"
+rayon = "1.10"
+regex = "1.11"
+schemars = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+url = "2.5"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

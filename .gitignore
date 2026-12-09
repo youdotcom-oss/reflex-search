@@ -1,0 +1,7 @@
+/target
+**/target
+*.safetensors
+*.part
+.DS_Store
+.env
+.env.*
