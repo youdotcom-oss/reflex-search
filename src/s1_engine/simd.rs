@@ -578,7 +578,7 @@ pub(crate) mod bf16dot {
                 let hi = _mm512_loadu_ps(src.add(j + 16));
                 _mm512_storeu_si512(
                     out.add(j) as *mut __m512i,
-                    transmute(_mm512_cvtne2ps_pbh(hi, lo)),
+                    transmute::<__m512bh, __m512i>(_mm512_cvtne2ps_pbh(hi, lo)),
                 );
                 j += 32;
             }
@@ -602,15 +602,17 @@ pub(crate) mod bf16dot {
     ) {
         let mut acc = [[_mm512_setzero_ps(); 2]; MR];
         for q in 0..kp / 2 {
-            let b0: __m512bh =
-                transmute(_mm512_loadu_si512(panel.add(q * 2 * NRW) as *const __m512i));
-            let b1: __m512bh = transmute(_mm512_loadu_si512(
-                panel.add(q * 2 * NRW + NRW) as *const __m512i
+            let b0: __m512bh = transmute::<__m512i, __m512bh>(_mm512_loadu_si512(
+                panel.add(q * 2 * NRW) as *const __m512i,
+            ));
+            let b1: __m512bh = transmute::<__m512i, __m512bh>(_mm512_loadu_si512(
+                panel.add(q * 2 * NRW + NRW) as *const __m512i,
             ));
             for i in 0..MR {
                 // a broadcast from memory (vbroadcastss) uses a load port, not port 5, which vdpbf16ps needs
-                let av: __m512bh =
-                    transmute(_mm512_set1_ps(*(a.add(i * lda + 2 * q) as *const f32)));
+                let av: __m512bh = transmute::<__m512, __m512bh>(_mm512_set1_ps(
+                    *(a.add(i * lda + 2 * q) as *const f32),
+                ));
                 acc[i][0] = _mm512_dpbf16_ps(acc[i][0], av, b0);
                 acc[i][1] = _mm512_dpbf16_ps(acc[i][1], av, b1);
             }
@@ -731,7 +733,7 @@ pub(crate) mod amx {
                 let hi = _mm512_loadu_ps(src.add(j + 16));
                 _mm512_storeu_si512(
                     out.add(j * 16) as *mut __m512i,
-                    transmute(_mm512_cvtne2ps_pbh(hi, lo)),
+                    transmute::<__m512bh, __m512i>(_mm512_cvtne2ps_pbh(hi, lo)),
                 );
                 j += 32;
             }

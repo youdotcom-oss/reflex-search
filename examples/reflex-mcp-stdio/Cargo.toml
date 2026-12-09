@@ -2,7 +2,7 @@
 name = "reflex-mcp-stdio"
 version = "0.4.6"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Reference stdio MCP server for You.com reflex-search, reflex-extract, and you-calibrate built on reflex-search"
 license = "MIT"
 repository = "https://github.com/youdotcom-oss/reflex-search"
