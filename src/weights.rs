@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const REFLEX_MODEL_REPO: &str = "youdotcom/reflex-search";
-pub const REFLEX_MODEL_REV: &str = "b50eab6c29821ebd3bf6d3c9ad2045b70d61cb66";
+pub const REFLEX_MODEL_REV: &str = "0f4930ae97175da8934de9fa4cfd8c95bbf6503d";
 
 /// Canonical 6-file `youdotcom/reflex-search` (`v0.4.6`) manifest and SHA-256 digests.
 pub const REFLEX_FILES: &[(&str, &str)] = &[
