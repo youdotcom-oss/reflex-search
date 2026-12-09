@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "youdotcom-reflex-search"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 rust-version = "1.89"
 description = "Sans-I/O Rust SDK and C-ABI shared library for You.com Reflex Search, Extract, and Stateless System-1 Adapter Calibration"

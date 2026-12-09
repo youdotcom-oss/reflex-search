@@ -70,7 +70,7 @@ fn pins_round_1_to_highlights_and_core_knowledge_and_unlocks_hybrid_on_round_2()
 }
 
 #[test]
-fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_reference_hubs() {
+fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_hosts() {
     let subs = vec![
         FanoutSubQueryInput {
             query: "site:fcc.gov W6XY".to_string(),
@@ -110,6 +110,17 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_reference_hu
             worth_reading_prob: None,
         },
         UnifiedEvidenceItem::WebHighlight {
+            url: "https://wireless2.fcc.gov/license/814907/history".to_string(),
+            domain: "wireless2.fcc.gov".to_string(),
+            title: "W6XY History".to_string(),
+            highlights: "Renewal history.".to_string(),
+            page_age: None,
+            matched_query: "W6XY".to_string(),
+            branch_hits: None,
+            relevance_score: 0.86,
+            worth_reading_prob: None,
+        },
+        UnifiedEvidenceItem::WebHighlight {
             url: "https://en.wikipedia.org/wiki/Swiss_National_Bank".to_string(),
             domain: "en.wikipedia.org".to_string(),
             title: "Swiss National Bank".to_string(),
@@ -131,25 +142,33 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_reference_hu
             relevance_score: 0.88,
             worth_reading_prob: None,
         },
+        UnifiedEvidenceItem::WebHighlight {
+            url: "https://www.snb.ch/en/cpi-table-2022".to_string(),
+            domain: "snb.ch".to_string(),
+            title: "SNB Monthly CPI Table".to_string(),
+            highlights: "Monthly CPI breakdown.".to_string(),
+            page_age: None,
+            matched_query: "SNB CPI 2022".to_string(),
+            branch_hits: None,
+            relevance_score: 0.84,
+            worth_reading_prob: None,
+        },
     ];
     let rec_urls = vec![
         "https://wireless2.fcc.gov/license/814907".to_string(),
         "https://en.wikipedia.org/wiki/Swiss_National_Bank".to_string(),
         "https://www.snb.ch/en/cpi-2022".to_string(),
     ];
-    let deduped = vec!["https://grokipedia.com/page/SNB".to_string()];
 
     let suggested = compute_suggested_exclude_domains(
         "Check W6XY license on site:fcc.gov and SNB 2022 CPI",
         &subs,
         &evidence,
         &rec_urls,
-        &deduped,
+        &[],
     );
-    assert!(suggested.contains(&"snb.ch".to_string()));
-    assert!(suggested.contains(&"grokipedia.com".to_string()));
-    assert!(!suggested.contains(&"wireless2.fcc.gov".to_string()));
-    assert!(!suggested.contains(&"en.wikipedia.org".to_string()));
+    // Repeated non-mandatory host (>= 2 hits) is suggested; mandatory `site:fcc.gov` subdomain & single-hit host are preserved
+    assert_eq!(suggested, vec!["snb.ch".to_string()]);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Thin `rmcp` + `reqwest` MCP transport shell over `reflex-core`'s Sans-I/O pipeline.
+//! Thin `rmcp` + `reqwest` MCP transport shell over `reflex-search`'s Sans-I/O pipeline.
 
 use crate::skills_ext::{
     get_reflex_skill, list_reflex_skills, read_reflex_skill_directory, read_reflex_skill_resource,
@@ -17,7 +17,6 @@ use reflex_search::{
         extract_reduce, search_plan, search_reduce,
     },
     s1_engine::S1Engine,
-    schemas::{CalibrateOutput, FanoutExtractOutput, FanoutSearchOutput},
     tool_specs::{
         REFLEX_EXTRACT_DESCRIPTION, REFLEX_EXTRACT_TITLE, REFLEX_EXTRACT_TOOL_NAME,
         REFLEX_SEARCH_DESCRIPTION, REFLEX_SEARCH_TITLE, REFLEX_SEARCH_TOOL_NAME,
@@ -114,66 +113,87 @@ pub struct ReflexMcpServer {
 }
 
 pub fn build_search_tool() -> Tool {
-    let input_map = canonical_search_contract()
+    let contract = canonical_search_contract();
+    let input_map = contract
         .input_schema
         .as_object()
         .expect("object input_schema")
         .clone();
-    Tool::new(
+    let output_map = contract
+        .output_schema
+        .as_object()
+        .expect("object output_schema")
+        .clone();
+    let mut tool = Tool::new(
         REFLEX_SEARCH_TOOL_NAME,
         REFLEX_SEARCH_DESCRIPTION,
         Arc::new(input_map),
     )
     .with_title(REFLEX_SEARCH_TITLE)
-    .with_output_schema::<FanoutSearchOutput>()
     .with_annotations(
         ToolAnnotations::new()
             .read_only(true)
             .destructive(false)
             .open_world(true),
-    )
+    );
+    tool.output_schema = Some(Arc::new(output_map));
+    tool
 }
 
 pub fn build_extract_tool() -> Tool {
-    let input_map = canonical_extract_contract()
+    let contract = canonical_extract_contract();
+    let input_map = contract
         .input_schema
         .as_object()
         .expect("object input_schema")
         .clone();
-    Tool::new(
+    let output_map = contract
+        .output_schema
+        .as_object()
+        .expect("object output_schema")
+        .clone();
+    let mut tool = Tool::new(
         REFLEX_EXTRACT_TOOL_NAME,
         REFLEX_EXTRACT_DESCRIPTION,
         Arc::new(input_map),
     )
     .with_title(REFLEX_EXTRACT_TITLE)
-    .with_output_schema::<FanoutExtractOutput>()
     .with_annotations(
         ToolAnnotations::new()
             .read_only(true)
             .destructive(false)
             .open_world(true),
-    )
+    );
+    tool.output_schema = Some(Arc::new(output_map));
+    tool
 }
 
 pub fn build_calibrate_tool() -> Tool {
-    let input_map = canonical_calibrate_contract()
+    let contract = canonical_calibrate_contract();
+    let input_map = contract
         .input_schema
         .as_object()
         .expect("object input_schema")
         .clone();
-    Tool::new(
+    let output_map = contract
+        .output_schema
+        .as_object()
+        .expect("object output_schema")
+        .clone();
+    let mut tool = Tool::new(
         YOU_CALIBRATE_TOOL_NAME,
         YOU_CALIBRATE_DESCRIPTION,
         Arc::new(input_map),
     )
     .with_title(YOU_CALIBRATE_TITLE)
-    .with_output_schema::<CalibrateOutput>()
     .with_annotations(
         ToolAnnotations::new()
             .read_only(true)
             .destructive(false)
             .open_world(true),
-    )
+    );
+    tool.output_schema = Some(Arc::new(output_map));
+    tool
 }
 
 fn wire_to_call_result(w: ToolWireResponse) -> CallToolResult {

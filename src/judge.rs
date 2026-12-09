@@ -7,7 +7,7 @@ use crate::schemas::{
     CalibrateCaseInput, CalibrateDocKind, CalibrateTarget, ExtractHintAction, ExtractRecoveryHint,
     FanoutSubQueryInput, NextStepHint, PerceivedDifficulty, UnifiedEvidenceItem,
 };
-use crate::search::{domain_of_url, is_low_authority_domain};
+use crate::search::domain_of_url;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -763,14 +763,6 @@ pub fn rank_and_route_with_s1_with_progress(
         0.18
     };
     let knowledge_min_score = 0.28f64;
-    let intent_low = intent.to_ascii_lowercase();
-
-    let is_mirror = |h: &CandidateWebHit| -> bool {
-        let dom = domain_of_url(&h.url);
-        is_low_authority_domain(&h.url)
-            && !intent_low.contains(&dom)
-            && !h.query.to_ascii_lowercase().contains(&dom)
-    };
 
     let BoundedGate2Candidates {
         bounded_web,
@@ -781,7 +773,7 @@ pub fn rank_and_route_with_s1_with_progress(
         knowledge_hits,
         accepted_branches,
         is_hard_shape,
-        is_mirror,
+        |_| false,
     );
     if bounded_web.is_empty() && bounded_know.is_empty() {
         return None;
@@ -884,7 +876,7 @@ pub fn rank_and_route_with_s1_with_progress(
     }
 
     let mut fused_lines: Vec<String> = Vec::new();
-    for h in bounded_web.iter().filter(|w| !is_mirror(w)).take(5) {
+    for h in bounded_web.iter().take(5) {
         fused_lines.push(format!(
             "{}. [{}] {}: {}",
             fused_lines.len() + 1,
@@ -939,7 +931,7 @@ pub fn rank_and_route_with_s1_with_progress(
 
     let top_finalist_ids: HashSet<String> = candidates
         .iter()
-        .filter(|c| matches!(&c.kind, TaggedKind::Web(h) if !is_mirror(h)))
+        .filter(|c| matches!(&c.kind, TaggedKind::Web(_)))
         .take(6)
         .map(|c| c.id.clone())
         .collect();
@@ -1192,10 +1184,6 @@ pub fn rank_and_route_with_s1_with_progress(
 
             match c.kind {
                 TaggedKind::Web(h) => {
-                    if is_mirror(&h) {
-                        rel *= 0.08;
-                        is_noise = true;
-                    }
                     let rel_rounded = round3(rel.clamp(0.0, 1.0));
                     let item = UnifiedEvidenceItem::WebHighlight {
                         domain: domain_of_url(&h.url),
@@ -1336,7 +1324,7 @@ pub fn rank_and_route_with_s1_with_progress(
 
     let mut non_mirror_web: Vec<&UnifiedEvidenceItem> = kept
         .iter()
-        .filter(|e| matches!(e, UnifiedEvidenceItem::WebHighlight { url, .. } if !is_low_authority_domain(url)))
+        .filter(|e| matches!(e, UnifiedEvidenceItem::WebHighlight { .. }))
         .collect();
 
     let eff_round = round.max(1);

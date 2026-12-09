@@ -1,6 +1,6 @@
 //! Bounded ZDR-safe in-memory LRU cache (`<= 128 MB`) for public extracted webpages and PDFs.
 
-use crate::search::{dedupe_url_key, domain_of_url};
+use crate::search::dedupe_url_key;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -8,17 +8,7 @@ use std::time::{Duration, Instant};
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MAX_CACHE_ENTRIES: usize = 96;
 const MAX_SINGLE_DOC_BYTES: usize = 4 * 1024 * 1024;
-
-const IMMUTABLE_FILING_HUBS: &[&str] = &[
-    "sec.gov",
-    "ncbi.nlm.nih.gov",
-    "pmc.ncbi.nlm.nih.gov",
-    "clinicaltrials.gov",
-    "law.cornell.edu",
-    "arxiv.org",
-    "wikipedia.org",
-    "en.wikipedia.org",
-];
+const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug)]
 pub struct CachedPublicPage {
@@ -97,12 +87,6 @@ impl PublicPageLru {
                 self.total_bytes = self.total_bytes.saturating_sub(old_v.bytes);
             }
         }
-        let dom = domain_of_url(url);
-        let ttl = if IMMUTABLE_FILING_HUBS.contains(&dom.as_str()) {
-            Duration::from_secs(300)
-        } else {
-            Duration::from_secs(180)
-        };
         self.order.push_back(key);
         self.total_bytes += bytes;
         self.entries.insert(
@@ -113,7 +97,7 @@ impl PublicPageLru {
                 full_md,
                 full_html,
                 bytes,
-                expires_at: Instant::now() + ttl,
+                expires_at: Instant::now() + DEFAULT_CACHE_TTL,
             },
         );
     }

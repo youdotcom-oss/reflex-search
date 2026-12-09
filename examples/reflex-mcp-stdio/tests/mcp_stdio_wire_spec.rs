@@ -96,10 +96,10 @@ async fn spawn_mock_you_api() -> (String, Arc<AtomicUsize>) {
                                     }
                                 },
                                 {
-                                    "url": "https://grokipedia.com/page/SNB",
-                                    "title": "Scraped Mirror",
+                                    "url": "https://www.snb.ch/en/cpi-table-2022",
+                                    "title": "SNB Monthly CPI Table 2022",
                                     "contents": {
-                                        "highlights": ["Mirror copy."]
+                                        "highlights": ["Monthly Swiss CPI series for 2022."]
                                     }
                                 }
                             ],
@@ -297,12 +297,12 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         .expect("structuredContent");
     assert_eq!(sc["round"], json!(1));
     let ev = sc["evidence"].as_array().expect("evidence array");
-    assert!(!ev.iter().any(|e| e["domain"] == json!("grokipedia.com")));
+    assert!(ev.iter().any(|e| e["domain"] == json!("snb.ch")));
     assert!(
         sc["suggested_exclude_domains"]
             .as_array()
             .unwrap()
-            .contains(&json!("grokipedia.com"))
+            .contains(&json!("snb.ch"))
     );
     let meta = search_res.meta.as_ref().expect("_meta");
     assert_eq!(meta.0["you/reflex"]["schema_version"], json!("0.4.6"));

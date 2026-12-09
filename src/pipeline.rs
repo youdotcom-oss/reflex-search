@@ -29,7 +29,7 @@ use crate::schemas::{
 use crate::search::{
     ZERO_RESULT_RETRY_GUIDANCE, compute_recommended_next_difficulty,
     compute_suggested_exclude_domains, dedupe_url_key, domain_of_url, hash_normalized_query_key,
-    is_low_authority_domain, prepare_fanout_sub_query, relax_quoted_constraints,
+    prepare_fanout_sub_query, relax_quoted_constraints,
 };
 use crate::ssrf::assert_public_http_url;
 use crate::usage::{build_you_usage_meta, merge_billed_usage};
@@ -1024,9 +1024,6 @@ pub fn search_reduce(
         for (i, h) in deduped_web.iter().enumerate() {
             if evidence.len() >= max_items {
                 break;
-            }
-            if is_low_authority_domain(&h.url) {
-                continue;
             }
             let rel = ((0.8 / (1.0 + i as f64 * 0.08)) * 1000.0).round() / 1000.0;
             evidence.push(UnifiedEvidenceItem::WebHighlight {

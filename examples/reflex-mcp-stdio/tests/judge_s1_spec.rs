@@ -177,9 +177,9 @@ fn verifies_v046_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scori
         },
         CandidateWebHit {
             query: "Switzerland SNB CPI 2022".to_string(),
-            url: "https://grokipedia.com/page/Economy_of_Switzerland".to_string(),
-            title: "Scraped Mirror Copy".to_string(),
-            snippet: "Mirror snippet.".to_string(),
+            url: "https://example.com/gardening/tulips".to_string(),
+            title: "Spring Tulip Planting Guide".to_string(),
+            snippet: "Plant tulip bulbs in autumn in well-drained soil.".to_string(),
             page_age: None,
             native_rank: 3,
             rrf_score: 0.28,
@@ -200,12 +200,10 @@ fn verifies_v046_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scori
     .expect("gate 2 round 1");
     assert_eq!(g2_r1.backend, "rust-cpu");
     assert_eq!(g2_r1.next_step, NextStepHint::Read);
-    assert_eq!(g2_r1.recommended_extract_urls.len(), 2);
+    assert!(g2_r1.recommended_extract_urls.len() >= 2);
+    // Authoritative SNB & FSO sources rank ahead of off-topic hit purely via S1 semantic scoring
     assert!(
-        !g2_r1
-            .evidence
-            .iter()
-            .any(|e| matches!(e, UnifiedEvidenceItem::WebHighlight { domain, .. } if domain == "grokipedia.com"))
+        matches!(&g2_r1.evidence[0], UnifiedEvidenceItem::WebHighlight { domain, .. } if domain == "snb.ch" || domain == "bfs.admin.ch")
     );
 
     let g2_r3 = rank_and_route_with_s1(

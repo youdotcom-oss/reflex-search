@@ -26,29 +26,6 @@ const SUPPORTED_COUNTRIES: &[&str] = &[
     "TW", "TR", "GB", "US",
 ];
 
-const MULTI_ENTITY_REFERENCE_HUBS: &[&str] = &[
-    "wikipedia.org",
-    "en.wikipedia.org",
-    "wikidata.org",
-    "wikimedia.org",
-    "britannica.com",
-    "ncbi.nlm.nih.gov",
-    "pmc.ncbi.nlm.nih.gov",
-    "arxiv.org",
-    "sec.gov",
-];
-
-const LOW_AUTHORITY_MIRRORS: &[&str] = &[
-    "grokipedia.com",
-    "en-academic.com",
-    "academic-accelerator.com",
-    "wikiwand.com",
-    "alchetron.com",
-    "kids.kiddle.co",
-    "kiddle.co",
-    "handwiki.org",
-];
-
 #[derive(Debug, Clone)]
 pub struct PreparedSubQuery {
     pub query: String,
@@ -76,11 +53,6 @@ pub fn domain_of_url(raw: &str) -> String {
         return low.strip_prefix("www.").unwrap_or(&low).to_string();
     }
     "web".to_string()
-}
-
-pub fn is_low_authority_domain(raw_url: &str) -> bool {
-    let dom = domain_of_url(raw_url);
-    LOW_AUTHORITY_MIRRORS.contains(&dom.as_str()) || dom.ends_with(".translate.goog")
 }
 
 pub fn dedupe_url_key(raw_url: &str) -> String {
@@ -389,13 +361,14 @@ pub fn prepare_fanout_sub_query(
     })
 }
 
-/// Computes Round 2+ `suggested_exclude_domains` while protecting mandatory `site:` subdomains and encyclopedias.
+/// Computes Round 2+ `suggested_exclude_domains` from hosts that appeared multiple times in `evidence`
+/// while protecting mandatory `site:` domains/subdomains requested in `intent` or `sub_queries`.
 pub fn compute_suggested_exclude_domains(
     intent: &str,
     sub_queries: &[FanoutSubQueryInput],
     evidence: &[UnifiedEvidenceItem],
-    recommended_extract_urls: &[String],
-    deduped_urls: &[String],
+    _recommended_extract_urls: &[String],
+    _deduped_urls: &[String],
 ) -> Vec<String> {
     static SITE_RE: OnceLock<Regex> = OnceLock::new();
     let site_re = SITE_RE.get_or_init(|| {
@@ -421,11 +394,6 @@ pub fn compute_suggested_exclude_domains(
             .iter()
             .any(|m| dom == m || dom.ends_with(&format!(".{m}")) || m.ends_with(&format!(".{dom}")))
     };
-    let is_ref_hub = |dom: &str| -> bool {
-        MULTI_ENTITY_REFERENCE_HUBS.contains(&dom)
-            || dom.ends_with(".wikipedia.org")
-            || dom.ends_with(".wikimedia.org")
-    };
 
     let mut counts: HashMap<String, usize> = HashMap::new();
     let mut count_order: Vec<String> = Vec::new();
@@ -441,31 +409,17 @@ pub fn compute_suggested_exclude_domains(
     }
 
     let mut out: Vec<String> = Vec::new();
-    let mut add_dom = |raw_dom: &str, allow_hub: bool| {
-        let low = raw_dom.to_ascii_lowercase();
-        let clean = low.strip_prefix("www.").unwrap_or(&low);
-        if clean.is_empty() || clean == "web" || is_mandatory(clean) {
-            return;
-        }
-        if !allow_hub && is_ref_hub(clean) {
-            return;
-        }
-        if !out.iter().any(|d| d == clean) {
-            out.push(clean.to_string());
-        }
-    };
-
-    for u in recommended_extract_urls {
-        add_dom(&domain_of_url(u), false);
-    }
-    for dom in count_order {
-        if counts.get(&dom).copied().unwrap_or(0) >= 2 {
-            add_dom(&dom, false);
-        }
-    }
-    for u in deduped_urls {
-        if is_low_authority_domain(u) {
-            add_dom(&domain_of_url(u), true);
+    for raw_dom in count_order {
+        if counts.get(&raw_dom).copied().unwrap_or(0) >= 2 {
+            let low = raw_dom.to_ascii_lowercase();
+            let clean = low.strip_prefix("www.").unwrap_or(&low);
+            if !clean.is_empty()
+                && clean != "web"
+                && !is_mandatory(clean)
+                && !out.iter().any(|d| d == clean)
+            {
+                out.push(clean.to_string());
+            }
         }
     }
 
