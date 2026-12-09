@@ -221,17 +221,17 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     assert!(
         tools
             .iter()
-            .any(|t| t.name == "reflex-search" && t.output_schema.is_some())
+            .any(|t| t.name == "you-search" && t.output_schema.is_some())
     );
     assert!(
         tools
             .iter()
-            .any(|t| t.name == "reflex-extract" && t.output_schema.is_some())
+            .any(|t| t.name == "you-extract" && t.output_schema.is_some())
     );
 
     let keyless_res = client
         .call_tool(
-            CallToolRequestParams::new("reflex-search").with_arguments(
+            CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "Keyless check",
                     "perceived_difficulty": "easy",
@@ -273,7 +273,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 
     let search_res = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-search").with_arguments(
+            CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "What was Switzerland annual CPI inflation in 2022?",
                     "perceived_difficulty": "easy",
@@ -317,7 +317,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     let single_intent = "FDA Orange Book exclusivity expires NDA 214890";
     let ext_single = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-extract").with_arguments(
+            CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
                     "requests": [
                         { "url": "https://www.sec.gov/Archives/edgar/data/1/10k.htm", "document_intent": single_intent },
@@ -346,7 +346,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         "share-based compensation FY2024 and FDA Orange Book exclusivity expires NDA 214890";
     let ext_med = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-extract").with_arguments(
+            CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
                     "requests": [
                         { "url": "https://www.sec.gov/Archives/edgar/data/1/10k.htm", "document_intent": doc_intent }
@@ -367,7 +367,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 
     let ext_hard = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-extract").with_arguments(
+            CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
                     "perceived_difficulty": "hard",
                     "requests": [
@@ -394,7 +394,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     // 4. Round 1 omits perceived_difficulty (defaults to medium ceiling=4), ignores caller easy/hard on Round 1, and honors caller overrides up to round 15
     let r1_omitted = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-search").with_arguments(
+            CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "Compare SNB and FSO inflation tables",
                     "sub_queries": [
@@ -423,7 +423,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 
     let r8_easy = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-search").with_arguments(
+            CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "Verify final Switzerland CPI figure",
                     "perceived_difficulty": "easy",
@@ -457,7 +457,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     // 5. Baseline 2: canonical registry URL passes without hint, while bare-root nav shells, soft-404s, and HTTP 404s emit search_site_scoped hints (suppressing deep-page and SSRF hints)
     let ext_b2 = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-extract").with_arguments(
+            CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
                     "round": 1,
                     "turn": 1,
@@ -523,7 +523,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     // 6. v0.4.4: partial-branch resilience + seen_query_hashes dedupe + multi-intent RAM LRU & timeout->cache fallback
     let partial_res = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-search").with_arguments(
+            CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "Check Switzerland 2022 CPI across SNB and FSO",
                     "sub_queries": [
@@ -556,7 +556,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     let hits_before_lru = hit_counter.load(Ordering::SeqCst);
     let lru_e1 = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-extract").with_arguments(
+            CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
                     "round": 2,
                     "requests": [
@@ -579,7 +579,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 
     let lru_e2 = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-extract").with_arguments(
+            CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
                     "round": 3,
                     "seen_extract_urls": seen_ext,
@@ -611,7 +611,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 
     let fallback_ext = client2
         .call_tool(
-            CallToolRequestParams::new("reflex-extract").with_arguments(
+            CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
                     "round": 3,
                     "seen_extract_urls": ["cold-seen.org/filing"],
@@ -667,7 +667,7 @@ async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
 
     let res = client
         .call_tool(
-            CallToolRequestParams::new("reflex-search").with_arguments(
+            CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "What was Switzerland annual CPI inflation in 2022?",
                     "perceived_difficulty": "easy",

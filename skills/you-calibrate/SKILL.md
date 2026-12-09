@@ -1,6 +1,6 @@
 ---
 name: you-calibrate
-description: Calibrate Reflex Search (`reflex-search` and `reflex-extract`) for any `(model + harness)` combination using a Discovery/Holdout eval grader and `you-calibrate` to mint a stateless `< 4 KB` `X-YDC-Adapter` token.
+description: Calibrate Reflex Search (`you-search` and `you-extract`) for any `(model + harness)` combination using a Discovery/Holdout eval grader and `you-calibrate` to mint a stateless `< 4 KB` `X-YDC-Adapter` token.
 license: MIT
 compatibility: Any MCP-capable agent or harness (Python, TypeScript, Go, Rust, Ruby) connected to https://api.you.com/mcp/reflex, reflex-mcp-stdio, or libreflex_search
 ---
@@ -9,7 +9,7 @@ compatibility: Any MCP-capable agent or harness (Python, TypeScript, Go, Rust, R
 
 Calibrate You.com Reflex Search's in-process System 1 (`v0.4.6`) decision heads (`worth_reading`, `extract_relevance`, `next_step_stop`) and bidirectional runtime policy bounds (`round2_hard_ceiling`, `round3_max_extract_urls`, `bm25_secondary_peak_ratio`, `doc_meets_intent_floor`, `min_answer_round`, `broad_taper_round`) for **your specific `(model + harness)` stack**—with **zero server-side state** and **zero LLM context tokens per call**.
 
-Unlike runtime web-search skills (`reflex-search` and `reflex-extract` already govern Round-1 breadth, BM25 windowing, bare-root/soft-404 recovery hints, and cross-turn deduplication server-side), use `you-calibrate` **offline during evaluation/setup** to produce a signed `< 4 KB` `rxa1.*` token configured once in your MCP transport headers (`X-YDC-Adapter`).
+Unlike runtime web-search skills (`you-search` and `you-extract` already govern Round-1 breadth, BM25 windowing, bare-root/soft-404 recovery hints, and cross-turn deduplication server-side), use `you-calibrate` **offline during evaluation/setup** to produce a signed `< 4 KB` `rxa1.*` token configured once in your MCP transport headers (`X-YDC-Adapter`).
 
 ---
 
@@ -36,7 +36,7 @@ For each Discovery rollout, log:
 - `task_passed` (`boolean` from your deterministic or rubric grader)
 - `turns_used` and `max_turns` (detects Turn-cap exhaustion)
 - `cited_urls` (public URLs cited in the passing answer, for provenance credit assignment)
-- `tool_calls` (the `reflex-search` and `reflex-extract` `arguments` + `structuredContent` results)
+- `tool_calls` (the `you-search` and `you-extract` `arguments` + `structuredContent` results)
 
 Read [`references/eval-and-grader-template.md`](references/eval-and-grader-template.md) for a language-agnostic JSONL schema and starter grader template.
 
@@ -55,7 +55,7 @@ Pass your Discovery `rollouts` (Option A — automatic provenance credit assignm
       "cited_urls": ["https://www.sec.gov/Archives/edgar/data/..."],
       "tool_calls": [
         {
-          "tool": "reflex-search",
+          "tool": "you-search",
           "arguments": { "intent": "Compare FY2025 segment operating margins", "sub_queries": [{ "query": "..." }] },
           "result": { "evidence": [{ "kind": "web_highlight", "url": "https://www.sec.gov/...", "title": "Form 10-K", "snippet": "...", "worth_reading": true }] }
         }

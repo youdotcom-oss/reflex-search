@@ -1,15 +1,22 @@
 /*
  * MIT License — Copyright (c) 2026 You.com
  *
- * C-ABI interface for `libreflex_search` (shared library built from `reflex-search`).
+ * C-ABI interface for `libreflex_search` (shared library built from `youdotcom-reflex-search`).
  *
- * Supported `op` strings for `reflex_search_call`:
- *   - "tool_contracts"  — project tool schemas for MCP, OpenAI Chat, OpenResponses, or Anthropic
+ * Black-box execution `op` strings for `reflex_search_call` (default `runtime` feature):
+ *   - "search"          — end-to-end `you-search` (Gate-1 + pooled parallel HTTP + 0-result retry + Gate-2)
+ *   - "extract"         — end-to-end `you-extract` (SSRF + PublicPageLru + cache/blend HTTP + BM25 + ScoreHead)
+ *   - "execute"         — unified router for `"you-search"`, `"you-extract"`, and `"you-calibrate"`
+ *   - "configure"       — update handle defaults (`search_url`, `extract_url`, `default_api_key`, `timeout_ms`)
+ *   - "ensure_weights"  — stream & SHA-256-verify `youdotcom/reflex-search` (`v0.4.6`) weights from Hugging Face
+ *
+ * Sans-I/O & metadata `op` strings (available even with `--no-default-features`):
+ *   - "tool_contracts"  — project `you-search`, `you-extract`, & `you-calibrate` schemas (`mcp`, `open_ai_chat`, `open_responses`, `anthropic_messages`)
  *   - "search_plan"     — Gate-1 preflight, ZDR/dedupe normalization, & upstream request plan
  *   - "search_reduce"   — Gate-2 unified ranking, coverage, set-shape detection, & next_step routing
  *   - "extract_plan"    — SSRF validation, PublicPageLru lookup, & upstream extract plan
  *   - "extract_reduce"  — BM25 dual-windowing, intent relevance scoring, & recovery hints
- *   - "calibrate"       — stateless `< 4 KB` `int8` `rxa1.*` System-1 adapter fitting
+ *   - "calibrate"       — stateless `< 4 KB` `int8` `rxa1.*` System-1 `you-calibrate` fitting
  *   - "bm25_window"     — standalone intent-centered BM25 window selection
  *   - "decide_batch"    — direct `/v1/systemone_batch` evaluation on `S1Engine`
  *   - "list_adapters"   — list built-in model adapter resource descriptors

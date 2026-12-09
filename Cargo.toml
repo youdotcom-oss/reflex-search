@@ -4,10 +4,10 @@ resolver = "3"
 
 [package]
 name = "youdotcom-reflex-search"
-version = "0.4.7"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Sans-I/O Rust SDK and C-ABI shared library for You.com Reflex Search, Extract, and Stateless System-1 Adapter Calibration"
+description = "Drop-in Rust SDK and C-ABI black-box runtime for You.com Reflex Search, Extract, and Stateless System-1 Adapter Calibration"
 license = "MIT"
 repository = "https://github.com/youdotcom-oss/reflex-search"
 homepage = "https://github.com/youdotcom-oss/reflex-search"
@@ -20,6 +20,10 @@ name = "reflex_search"
 crate-type = ["rlib", "cdylib"]
 path = "src/lib.rs"
 
+[features]
+default = ["runtime"]
+runtime = ["dep:reqwest", "dep:tokio"]
+
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
@@ -28,11 +32,16 @@ hmac = "0.12"
 memmap2 = "0.9"
 rayon = "1.10"
 regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"], optional = true }
 schemars = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+tokio = { version = "1.43", features = ["macros", "rt-multi-thread", "sync", "time", "fs", "io-util"], optional = true }
 url = "2.5"
+
+[dev-dependencies]
+tokio = { version = "1.43", features = ["full"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

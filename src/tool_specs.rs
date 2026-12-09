@@ -11,31 +11,40 @@ use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-pub const REFLEX_SEARCH_TOOL_NAME: &str = "reflex-search";
-pub const REFLEX_EXTRACT_TOOL_NAME: &str = "reflex-extract";
+pub const YOU_SEARCH_TOOL_NAME: &str = "you-search";
+pub const YOU_EXTRACT_TOOL_NAME: &str = "you-extract";
 pub const YOU_CALIBRATE_TOOL_NAME: &str = "you-calibrate";
 
-pub const REFLEX_SEARCH_TITLE: &str = "Reflex Parallel Web & Knowledge Search";
-pub const REFLEX_EXTRACT_TITLE: &str = "Reflex Parallel Web & PDF Extract with Intent Scoring";
+pub const REFLEX_SEARCH_TOOL_NAME: &str = YOU_SEARCH_TOOL_NAME;
+pub const REFLEX_EXTRACT_TOOL_NAME: &str = YOU_EXTRACT_TOOL_NAME;
+
+pub const YOU_SEARCH_TITLE: &str = "You.com Parallel Web & Knowledge Search";
+pub const YOU_EXTRACT_TITLE: &str = "You.com Parallel Web & PDF Extract with Intent Scoring";
 pub const YOU_CALIBRATE_TITLE: &str =
     "Stateless ZDR System 1 Adapter Calibration (`X-YDC-Adapter`)";
 
-pub const REFLEX_SEARCH_DESCRIPTION: &str = concat!(
+pub const REFLEX_SEARCH_TITLE: &str = YOU_SEARCH_TITLE;
+pub const REFLEX_EXTRACT_TITLE: &str = YOU_EXTRACT_TITLE;
+
+pub const YOU_SEARCH_DESCRIPTION: &str = concat!(
     "Run parallel web and knowledge sub-queries in one round and receive a single deduplicated, relevance-ranked `evidence` list scored against your `intent`, plus stateless state (`round`, `turn`, `next_round`, `next_turn`) and routing guidance (`next_step`, `recommended_difficulty_next_round`, `recommended_extract_urls`, and `suggested_exclude_domains`).\n>\n",
-    "How to use `reflex-search` across rounds:\n",
-    "- Always call `reflex-search` at `round: 1` before answering factual, financial, clinical, legal, or time-sensitive tasks (skip `round: 1` search only when extracting an exact URL from the prompt or a deterministic canonical registry URL).\n",
+    "How to use `you-search` across rounds:\n",
+    "- Always call `you-search` at `round: 1` before answering factual, financial, clinical, legal, or time-sensitive tasks (skip `round: 1` search only when extracting an exact URL from the prompt or a deterministic canonical registry URL).\n",
     "- On `round: 1`: omit `perceived_difficulty` and issue `3–4` complementary sub-queries covering distinct facets or entities (Round 1 runs at `\"medium\"` breadth, up to `4` parallel sub-queries).\n",
-    "- Follow `next_step`: when `answer`, cite returned evidence directly; when `read`, pass `recommended_extract_urls` (each with a focused `document_intent`, plus `round: next_round` and `turn: next_turn`) to `reflex-extract` in parallel.\n",
+    "- Follow `next_step`: when `answer`, cite returned evidence directly; when `read`, pass `recommended_extract_urls` (each with a focused `document_intent`, plus `round: next_round` and `turn: next_turn`) to `you-extract` in parallel.\n",
     "- On `round >= 2`: pass `round: next_round`, `turn: next_turn`, adopt `recommended_difficulty_next_round` (`\"easy\"` `1–2`, `\"medium\"` `3–4`, or `\"hard\"` `5–12` sub-queries), refine query phrasings, and pass `suggested_exclude_domains` into `exclude_domains` to surface fresh independent sources."
 );
 
-pub const REFLEX_EXTRACT_DESCRIPTION: &str = concat!(
+pub const YOU_EXTRACT_DESCRIPTION: &str = concat!(
     "Fetch full markdown/HTML from 1–6 public webpage or PDF URLs concurrently in a single call, centering each document BM25 window on its `document_intent` (`<= 16,000` total chars per batch) and returning stateless state (`round`, `turn`, `next_round`, `next_turn`), `intent_match_score` (`0..1`), `meets_intent`, and an optional recovery `hint` per document.\n>\n",
     "How to use:\n",
     "- Pass URLs from `recommended_extract_urls`, literal prompt URLs, or deterministic canonical registry URLs (such as `clinicaltrials.gov/study/NCT...`, `law.cornell.edu/ucc/...`, or `sec.gov` EDGAR feeds) together in `requests`.\n",
-    "- Do NOT guess non-canonical deep paths or extract bare domain homepages (`https://example.com/`) to locate subpages — run `reflex-search` with `site:example.com` first, or follow `results[].hint.suggested_query` when returned.\n",
+    "- Do NOT guess non-canonical deep paths or extract bare domain homepages (`https://example.com/`) to locate subpages — run `you-search` with `site:example.com` first, or follow `results[].hint.suggested_query` when returned.\n",
     "- Set a specific `document_intent` on each URL stating the exact fact, table, quote, or claim sought; distant uncovered query terms automatically unlock dual disjoint BM25 windows on long filings."
 );
+
+pub const REFLEX_SEARCH_DESCRIPTION: &str = YOU_SEARCH_DESCRIPTION;
+pub const REFLEX_EXTRACT_DESCRIPTION: &str = YOU_EXTRACT_DESCRIPTION;
 
 pub const YOU_CALIBRATE_DESCRIPTION: &str = concat!(
     "Fit a compact `< 4 KB` `int8` HMAC-SHA256 signed `rxa1.*` adapter token in RAM from development-split `rollouts[]` (Option A), structured `items[]` (Option B), or `cases[]` (`<= 8 MB` total, zero bytes persisted server-side), warm-starting on `base_adapter` and gating graduation via 5-fold stratified CV + 95% Wilson.\n>\n",
@@ -223,9 +232,9 @@ fn clean_object_schema<T: JsonSchema>(strip_nulls: bool) -> Value {
 
 pub fn canonical_search_contract() -> CanonicalToolContract {
     CanonicalToolContract {
-        name: REFLEX_SEARCH_TOOL_NAME,
-        title: REFLEX_SEARCH_TITLE,
-        description: REFLEX_SEARCH_DESCRIPTION,
+        name: YOU_SEARCH_TOOL_NAME,
+        title: YOU_SEARCH_TITLE,
+        description: YOU_SEARCH_DESCRIPTION,
         input_schema: clean_object_schema::<FanoutSearchInput>(true),
         output_schema: clean_object_schema::<FanoutSearchOutput>(false),
         read_only_hint: true,
@@ -236,9 +245,9 @@ pub fn canonical_search_contract() -> CanonicalToolContract {
 
 pub fn canonical_extract_contract() -> CanonicalToolContract {
     CanonicalToolContract {
-        name: REFLEX_EXTRACT_TOOL_NAME,
-        title: REFLEX_EXTRACT_TITLE,
-        description: REFLEX_EXTRACT_DESCRIPTION,
+        name: YOU_EXTRACT_TOOL_NAME,
+        title: YOU_EXTRACT_TITLE,
+        description: YOU_EXTRACT_DESCRIPTION,
         input_schema: clean_object_schema::<FanoutExtractInput>(true),
         output_schema: clean_object_schema::<FanoutExtractOutput>(false),
         read_only_hint: true,
@@ -320,7 +329,7 @@ impl CanonicalToolContract {
     }
 }
 
-/// Projects Reflex tool contracts (`reflex-search`, `reflex-extract`, and optionally `you-calibrate`)
+/// Projects Reflex tool contracts (`you-search`, `you-extract`, and optionally `you-calibrate`)
 /// into the requested wire format (`Mcp`, `OpenAiChat`, `OpenResponses`, or `AnthropicMessages`).
 pub fn project_tool_contracts(projection: ToolProjection, include_calibrate: bool) -> Value {
     Value::Array(

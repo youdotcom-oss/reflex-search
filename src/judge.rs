@@ -1587,7 +1587,7 @@ pub fn rank_and_route_with_s1_with_progress(
 
             if !top_web_urls.is_empty() && should_read_v046 {
                 let reason = if eff_round == 1 {
-                    "Call reflex-extract on recommended_extract_urls (1–3 pages) to verify full-page details, tables, or missing facets before answering."
+                    "Call you-extract on recommended_extract_urls (1–3 pages) to verify full-page details, tables, or missing facets before answering."
                 } else if eff_round == 2 {
                     "Round 2: Extract at most 1–2 high-value URLs from recommended_extract_urls to resolve remaining gaps, then transition to synthesis."
                 } else {

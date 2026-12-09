@@ -97,7 +97,7 @@ impl SafesearchMode {
     }
 }
 
-/// Per-sub-query schema for `reflex-search`.
+/// Per-sub-query schema for `you-search`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutSubQueryInput {
     /// Focused natural-language search phrase (<= 50 words and <= 400 characters after operator mapping). Inline `site:`, `lang:`, and `loc:` map automatically.
@@ -131,7 +131,7 @@ pub struct FanoutSubQueryInput {
     pub exclude_domains: Option<Vec<String>>,
 }
 
-/// Input schema for `reflex-search` (`v0.4.6`).
+/// Input schema for `you-search` (powered by `reflex-search`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutSearchInput {
     /// Exact question, claim, or multi-part research goal scored against returned evidence.
@@ -161,7 +161,7 @@ pub struct FanoutSearchInput {
     pub sub_queries: Vec<FanoutSubQueryInput>,
 }
 
-/// Recommended next agent action: "answer" (synthesize from returned evidence), "read" (call `reflex-extract` on `recommended_extract_urls`), "revise" (issue refined follow-up `reflex-search`), or "stop" (state remaining evidence gap).
+/// Recommended next agent action: "answer" (synthesize from returned evidence), "read" (call `you-extract` on `recommended_extract_urls`), "revise" (issue refined follow-up `you-search`), or "stop" (state remaining evidence gap).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum NextStepHint {
@@ -206,7 +206,7 @@ pub enum UnifiedEvidenceItem {
         branch_hits: Option<usize>,
         /// Calibrated System 1 relevance score (`0..1`) against `intent`.
         relevance_score: f64,
-        /// Calibrated probability (`0..1`) that full-page `reflex-extract` will yield additional payoff beyond highlights.
+        /// Calibrated probability (`0..1`) that full-page `you-extract` will yield additional payoff beyond highlights.
         #[serde(skip_serializing_if = "Option::is_none")]
         worth_reading_prob: Option<f64>,
     },
@@ -247,7 +247,7 @@ impl UnifiedEvidenceItem {
     }
 }
 
-/// Output schema for `reflex-search`.
+/// Output schema for `you-search`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutSearchOutput {
     /// Echoed research intent scored by System 1.
@@ -256,7 +256,7 @@ pub struct FanoutSearchOutput {
     pub round: u8,
     /// 1-based agent tool turn executed on this call.
     pub turn: u8,
-    /// Next `round` value to pass into a follow-up `reflex-search` or `reflex-extract` call.
+    /// Next `round` value to pass into a follow-up `you-search` or `you-extract` call.
     pub next_round: u8,
     /// Next `turn` value to pass into the subsequent tool call.
     pub next_turn: u8,
@@ -266,7 +266,7 @@ pub struct FanoutSearchOutput {
     pub seen_extract_urls: Vec<String>,
     /// Effective breadth tier applied on this round.
     pub perceived_difficulty: PerceivedDifficulty,
-    /// Recommended `perceived_difficulty` to pass if another `reflex-search` round (`round >= 2`) is needed.
+    /// Recommended `perceived_difficulty` to pass if another `you-search` round (`round >= 2`) is needed.
     pub recommended_difficulty_next_round: PerceivedDifficulty,
     /// Calibrated System 1 estimate (`0..1`) of how completely `evidence` covers `intent`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,7 +275,7 @@ pub struct FanoutSearchOutput {
     pub next_step: NextStepHint,
     /// Actionable explanation for `next_step`.
     pub next_step_reason: String,
-    /// Top authoritative URLs ranked by counterfactual read utility for `reflex-extract` when `next_step` is `"read"`.
+    /// Top authoritative URLs ranked by counterfactual read utility for `you-extract` when `next_step` is `"read"`.
     pub recommended_extract_urls: Vec<String>,
     /// Non-mandatory domains already covered on this round; pass into `exclude_domains` on `round >= 2` to surface fresh sources.
     pub suggested_exclude_domains: Vec<String>,
@@ -329,7 +329,7 @@ impl ParseEffort {
     }
 }
 
-/// Per-URL request item for `reflex-extract`.
+/// Per-URL request item for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutExtractRequestItem {
     /// Public http or https webpage or PDF URL to extract.
@@ -350,10 +350,10 @@ pub struct FanoutExtractRequestItem {
     pub parse_effort: Option<ParseEffort>,
 }
 
-/// Input schema for `reflex-extract`.
+/// Input schema for `you-extract` (powered by `reflex-search`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutExtractInput {
-    /// Optional 1-based search/read round (`1` for direct Turn-1 canonical URL extraction; `>= 2` when reading URLs returned by `reflex-search`).
+    /// Optional 1-based search/read round (`1` for direct Turn-1 canonical URL extraction; `>= 2` when reading URLs returned by `you-search`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<u8>,
     /// Optional 1-based agent tool turn echoed with `next_turn` for stateless turn threading.
@@ -375,7 +375,7 @@ pub struct FanoutExtractInput {
     pub requests: Vec<FanoutExtractRequestItem>,
 }
 
-/// Recovery action code (`"search_site_scoped"`): run `reflex-search` with `suggested_query`.
+/// Recovery action code (`"search_site_scoped"`): run `you-search` with `suggested_query`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtractHintAction {
@@ -385,15 +385,15 @@ pub enum ExtractHintAction {
 /// Caller-visible site-scoped search recovery hint emitted on root/nav-shell or failed extracts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ExtractRecoveryHint {
-    /// Recovery action code (`"search_site_scoped"`): run `reflex-search` with `suggested_query`.
+    /// Recovery action code (`"search_site_scoped"`): run `you-search` with `suggested_query`.
     pub action: ExtractHintAction,
     /// Target domain to search with `site:<domain>`.
     pub domain: String,
-    /// Ready-to-run `site:<domain> ...` sub-query for locating the target subpage via `reflex-search`.
+    /// Ready-to-run `site:<domain> ...` sub-query for locating the target subpage via `you-search`.
     pub suggested_query: String,
 }
 
-/// Per-document output item for `reflex-extract`.
+/// Per-document output item for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutExtractedDocument {
     /// Resolved canonical URL of the extracted page or PDF.
@@ -424,7 +424,7 @@ pub struct FanoutExtractedDocument {
     pub hint: Option<ExtractRecoveryHint>,
 }
 
-/// Output schema for `reflex-extract`.
+/// Output schema for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutExtractOutput {
     /// 1-based search/read round executed on this call.
@@ -549,15 +549,15 @@ pub struct CalibrateStructuredItemInput {
     pub weight: Option<f64>,
 }
 
-/// Single `reflex-search` or `reflex-extract` tool call inside an Option (A) rollout trace.
+/// Single `you-search` or `you-extract` tool call inside an Option (A) rollout trace.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CalibrateRolloutToolCall {
-    /// Tool name (`"reflex-search"` or `"reflex-extract"`).
+    /// Tool name (`"you-search"` or `"you-extract"`).
     pub tool: String,
     /// Tool input arguments object (`intent`, `round`, `sub_queries`, `document_intent`, etc.).
     #[serde(default)]
     pub arguments: serde_json::Value,
-    /// Tool structured output object (`evidence` for `reflex-search`, `results` for `reflex-extract`).
+    /// Tool structured output object (`evidence` for `you-search`, `results` for `you-extract`).
     #[serde(default)]
     pub result: serde_json::Value,
 }
@@ -578,7 +578,7 @@ pub struct CalibrateRolloutInput {
     /// Public URLs cited in the agent's final answer (used for provenance-aware `worth_reading` / `extract_relevance` credit assignment).
     #[serde(default)]
     pub cited_urls: Vec<String>,
-    /// Ordered `reflex-search` and `reflex-extract` tool calls recorded during this rollout.
+    /// Ordered `you-search` and `you-extract` tool calls recorded during this rollout.
     pub tool_calls: Vec<CalibrateRolloutToolCall>,
 }
 

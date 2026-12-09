@@ -30,7 +30,7 @@ Have your harness log one JSON object per completed Discovery task matching `you
   ],
   "tool_calls": [
     {
-      "tool": "reflex-search",
+      "tool": "you-search",
       "arguments": {
         "intent": "Find NVIDIA FY2025 Form 10-K Data Center segment revenue",
         "round": 1,
@@ -49,7 +49,7 @@ Have your harness log one JSON object per completed Discovery task matching `you
       }
     },
     {
-      "tool": "reflex-extract",
+      "tool": "you-extract",
       "arguments": {
         "round": 2,
         "requests": [
@@ -88,7 +88,7 @@ from urllib.parse import urlparse
 URL_RE = re.compile(r"https?://[^\s<>)\"'\]]+")
 
 def extract_cited_urls(answer_text: str, retrieved_urls: set[str]) -> list[str]:
-    """Keep only cited URLs that actually appeared in reflex-search / reflex-extract."""
+    """Keep only cited URLs that actually appeared in you-search / you-extract."""
     found = [u.rstrip(".,;:!?)") for u in URL_RE.findall(answer_text)]
     return [u for u in dict.fromkeys(found) if u in retrieved_urls]
 

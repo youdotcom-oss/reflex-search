@@ -83,7 +83,7 @@ fn projects_all_four_wire_formats_with_complete_input_and_output_descriptions() 
         );
         assert_all_properties_described(&c.input_schema, &format!("{}.input", c.name));
         assert_all_properties_described(&c.output_schema, &format!("{}.output", c.name));
-        if c.name == "reflex-search" || c.name == "reflex-extract" {
+        if c.name == "you-search" || c.name == "you-extract" {
             let props = c.input_schema["properties"].as_object().unwrap();
             assert!(
                 !props.contains_key("adapter"),
@@ -141,7 +141,7 @@ fn projects_all_four_wire_formats_with_complete_input_and_output_descriptions() 
         false,
     );
     assert_eq!(resp_strict[0]["type"], json!("function"));
-    assert_eq!(resp_strict[0]["name"], json!("reflex-search"));
+    assert_eq!(resp_strict[0]["name"], json!("you-search"));
     assert!(resp_strict[0]["parameters"].is_object());
     assert!(resp_strict[0].get("output_schema").is_none());
 
@@ -155,7 +155,7 @@ fn projects_all_four_wire_formats_with_complete_input_and_output_descriptions() 
 
     // 4. AnthropicMessages always omits output_schema
     let anth = project_tool_contracts(ToolProjection::AnthropicMessages, false);
-    assert_eq!(anth[0]["name"], json!("reflex-search"));
+    assert_eq!(anth[0]["name"], json!("you-search"));
     assert!(anth[0]["input_schema"].is_object());
     assert!(anth[0].get("output_schema").is_none());
 }
@@ -505,7 +505,7 @@ fn desugar_and_zero_centered_calibration_preserve_base_rate_and_recovery_hints()
             cited_urls: vec![cited_url.clone()],
             tool_calls: vec![
                 reflex_search::schemas::CalibrateRolloutToolCall {
-                    tool: "reflex-search".to_string(),
+                    tool: "you-search".to_string(),
                     arguments: json!({
                         "intent": "Find FY2025 GAAP Data Center segment operating income from Form 10-K",
                         "round": 1,
@@ -532,7 +532,7 @@ fn desugar_and_zero_centered_calibration_preserve_base_rate_and_recovery_hints()
                     }),
                 },
                 reflex_search::schemas::CalibrateRolloutToolCall {
-                    tool: "reflex-extract".to_string(),
+                    tool: "you-extract".to_string(),
                     arguments: json!({
                         "document_intent": "Verify FY2025 Data Center segment operating income table",
                         "round": 2
@@ -1353,6 +1353,20 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
         );
     assert!(prior_id.unwrap().is_identity());
     assert!(fallback_id_tok.unwrap().starts_with("rxa1."));
+
+    let prefixed = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+        Some(engine.artifact_calibration()),
+        Some("youdotcom/qwen3.8-flash"),
+        None,
+        None,
+        None,
+        &secret,
+        "k1",
+    );
+    assert_eq!(
+        prefixed.adapter.as_ref().map(|a| a.preset_slug.as_str()),
+        Some("qwen3.8-flash")
+    );
 }
 
 #[test]
@@ -1389,4 +1403,374 @@ fn v046_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
         format!("{err:#}").contains("SHA256 mismatch"),
         "unexpected error: {err:#}"
     );
+}
+
+#[cfg(feature = "runtime")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_modes() {
+    use reflex_search::ffi::{
+        reflex_search_buf_free, reflex_search_call, reflex_search_free, reflex_search_load,
+    };
+    use reflex_search::runtime::{
+        ExecuteAuth, ExecuteContext, ExecuteEndpoints, ExecuteRequest, ReflexRuntime,
+        RuntimeConfig, SearchRequest,
+    };
+    use std::collections::BTreeMap;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::with_capacity(8192);
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = match sock.read(&mut tmp).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let hdr_str = String::from_utf8_lossy(&buf[..end]);
+                        for line in hdr_str.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse::<usize>().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                let end = header_end.unwrap();
+                let hdr_text = String::from_utf8_lossy(&buf[..end]).to_string();
+                let first_line = hdr_text.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                let body_val: Value =
+                    serde_json::from_slice(&buf[end..end + content_len]).unwrap_or(json!({}));
+
+                let hdr_lower = hdr_text.to_ascii_lowercase();
+                if hdr_lower.contains("authorization: bearer paywall-token") {
+                    let body = r#"{"message":"Free tier credits exhausted.","upgrade_url":"https://you.com/billing"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nWWW-Authenticate: x402 realm=\"you-mcp\", amount=\"0.01\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                if path == "/v1/search" {
+                    // Internal VPC route: require passthrough headers when X-API-Key is absent
+                    if !hdr_lower.contains("x-api-key:")
+                        && (!hdr_lower.contains("x-tenant-id: tenant-42")
+                            || !hdr_lower.contains("x-internal-caller: grounded_inference"))
+                    {
+                        let body = r#"{"detail":"missing internal mesh headers"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    let q = body_val["query"].as_str().unwrap_or("");
+                    let payload = if q.contains('"') {
+                        // Return 0 results on quoted query to exercise atomic retry cap
+                        json!({ "results": { "web": [], "news": [], "knowledge": [] } })
+                    } else {
+                        json!({
+                            "results": {
+                                "web": [{
+                                    "url": "https://www.snb.ch/en/publications/annual-report-2022",
+                                    "title": "SNB Annual Report 2022",
+                                    "snippets": ["Switzerland annual average CPI inflation was 2.8% in 2022."]
+                                }],
+                                "news": [],
+                                "knowledge": [{
+                                    "type": "macro",
+                                    "title": "Swiss CPI 2022",
+                                    "description": "Annual CPI rose 2.8% in 2022.",
+                                    "attribution": ["Swiss Federal Statistical Office"]
+                                }]
+                            }
+                        })
+                    };
+                    let s = serde_json::to_string(&payload).unwrap();
+                    let usage = r#"{"sku":"search","count":1,"estimated_cost_usd":0.005}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-YDC-Usage: {usage}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        s.len(),
+                        s
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                } else if path == "/v1/extract" {
+                    let src = body_val["extraction_source"].as_str().unwrap_or("blend");
+                    let (payload, usage) = if src == "cache" {
+                        // Simulate 200-OK empty cache miss so runtime falls back to blend
+                        (
+                            json!({
+                                "url": body_val["url"],
+                                "title": "",
+                                "contents": { "full_page": { "markdown": "" } }
+                            }),
+                            r#"{"sku":"extract_cache","count":0,"estimated_cost_usd":0.0}"#,
+                        )
+                    } else {
+                        (
+                            json!({
+                                "url": body_val["url"],
+                                "title": "SNB 2022 Statistical Table",
+                                "contents": {
+                                    "full_page": {
+                                        "markdown": "# SNB 2022 Statistical Table\nSwitzerland annual average CPI inflation in 2022 was 2.8%."
+                                    }
+                                }
+                            }),
+                            r#"{"sku":"extract","count":1,"estimated_cost_usd":0.01}"#,
+                        )
+                    };
+                    let s = serde_json::to_string(&payload).unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-YDC-Usage: {usage}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        s.len(),
+                        s
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    // 1. OSS / Public mode: default_api_key configured once, minimal SearchRequest::new(args)
+    let cfg = RuntimeConfig {
+        model_dir: None,
+        disable_s1: true,
+        search_url: format!("{base_url}/v1/search"),
+        extract_url: format!("{base_url}/v1/extract"),
+        default_api_key: Some("ydc-oss-key".to_string()),
+        client_info: "reflex-test/0.5.0".to_string(),
+        timeout_ms: 10_000,
+        default_adapter_token: None,
+        default_adapter_preset: None,
+        default_zdr_bypass: false,
+        s1_max_concurrency: 2,
+    };
+    let rt = ReflexRuntime::new(cfg).unwrap();
+    let oss_res = rt
+        .search(SearchRequest::new(json!({
+            "intent": "What was Switzerland annual CPI inflation in 2022?",
+            "sub_queries": [{ "query": "\"Switzerland CPI 2022\" exact" }]
+        })))
+        .await;
+    assert!(!oss_res.is_error);
+    assert_eq!(oss_res.telemetry.searches_used, 2); // primary quoted 0-hit + relaxed retry!
+    assert_eq!(oss_res.telemetry.answered_searches, 2);
+    assert_eq!(oss_res.telemetry.citations.len(), 2); // 1 web + 1 knowledge
+
+    // 2. MCP OAuth mode + HTTP 402 Payment Challenge propagation (`WWW-Authenticate` + `upgrade_url`)
+    let paywall_res = rt
+        .search(SearchRequest {
+            args: json!({
+                "intent": "Check SNB rate",
+                "sub_queries": [{ "query": "SNB rate" }]
+            }),
+            auth: Some(ExecuteAuth::Detailed {
+                api_key: None,
+                bearer: Some("paywall-token".to_string()),
+                headers: BTreeMap::new(),
+            }),
+            endpoints: None,
+            context: None,
+        })
+        .await;
+    assert!(paywall_res.is_error);
+    let up_err = paywall_res
+        .upstream_error
+        .expect("HTTP 402 must populate upstream_error");
+    assert_eq!(up_err.status_code, Some(402));
+    assert_eq!(
+        up_err.upgrade_url.as_deref(),
+        Some("https://you.com/billing")
+    );
+    assert!(
+        up_err
+            .www_authenticate
+            .as_deref()
+            .unwrap_or("")
+            .contains("x402")
+    );
+
+    // 3. Internal VPC Gateway mode (`execute` router + keyless passthrough headers + atomic `max_branches` cap + single-counted extract cache-miss fallback + header-free `exchanges`)
+    let mut internal_headers = BTreeMap::new();
+    internal_headers.insert("X-Tenant-Id".to_string(), "tenant-42".to_string());
+    internal_headers.insert(
+        "X-INTERNAL-CALLER".to_string(),
+        "grounded_inference".to_string(),
+    );
+
+    let keyless_rt = ReflexRuntime::new(RuntimeConfig {
+        model_dir: None,
+        disable_s1: true,
+        search_url: "https://invalid.example/unused".to_string(),
+        extract_url: "https://invalid.example/unused".to_string(),
+        default_api_key: None,
+        client_info: "ydc-grounded/0.5.0".to_string(),
+        timeout_ms: 10_000,
+        default_adapter_token: None,
+        default_adapter_preset: None,
+        default_zdr_bypass: false,
+        s1_max_concurrency: 2,
+    })
+    .unwrap();
+
+    // Two quoted branches with `max_branches: 2` -> 0 retries allowed so searches_used stays == 2 (never overshoots to 4!)
+    let gw_search = keyless_rt
+        .execute(ExecuteRequest {
+            tool: "you-search".to_string(),
+            args: json!({
+                "intent": "Compare SNB and FSO 2022 CPI",
+                "sub_queries": [
+                    { "query": "\"SNB 2022\" exact" },
+                    { "query": "FSO Switzerland CPI 2022" }
+                ]
+            }),
+            auth: Some(ExecuteAuth::Detailed {
+                api_key: None,
+                bearer: None,
+                headers: internal_headers.clone(),
+            }),
+            endpoints: Some(ExecuteEndpoints {
+                search_url: Some(format!("{base_url}/v1/search")),
+                extract_url: Some(format!("{base_url}/v1/extract")),
+                timeout_ms: Some(8_000),
+                allow_unauthenticated: false,
+            }),
+            context: Some(ExecuteContext {
+                caller_model: None,
+                max_branches: Some(2),
+                host_round: Some(2),
+                bypass_page_cache: true,
+                debug_exchanges: true,
+                ..ExecuteContext::default()
+            }),
+        })
+        .await;
+    assert!(!gw_search.is_error);
+    assert_eq!(gw_search.telemetry.searches_used, 2);
+    assert_eq!(
+        gw_search.structured_content.as_ref().unwrap()["round"],
+        json!(2)
+    );
+    let ex_list = gw_search.telemetry.exchanges.as_ref().unwrap();
+    assert_eq!(ex_list.len(), 2);
+    let raw_ex_json = serde_json::to_string(ex_list).unwrap();
+    assert!(!raw_ex_json.contains("tenant-42"));
+
+    // Extract with `seen_extract_urls` triggers cache probe (200 empty) -> blend fallback (200 full),
+    // yet `extract_urls_used` is single-counted as 1!
+    let gw_extract = keyless_rt
+        .execute(ExecuteRequest {
+            tool: "you-extract".to_string(),
+            args: json!({
+                "round": 2,
+                "seen_extract_urls": ["snb.ch/en/publications/annual-report-2022"],
+                "requests": [{
+                    "url": "https://www.snb.ch/en/publications/annual-report-2022",
+                    "document_intent": "Switzerland annual average CPI inflation 2022"
+                }]
+            }),
+            auth: Some(ExecuteAuth::Detailed {
+                api_key: None,
+                bearer: None,
+                headers: internal_headers,
+            }),
+            endpoints: Some(ExecuteEndpoints {
+                search_url: Some(format!("{base_url}/v1/search")),
+                extract_url: Some(format!("{base_url}/v1/extract")),
+                timeout_ms: Some(8_000),
+                allow_unauthenticated: false,
+            }),
+            context: Some(ExecuteContext {
+                caller_model: Some("youdotcom/qwen3.8-flash".to_string()),
+                bypass_page_cache: true,
+                debug_exchanges: true,
+                ..ExecuteContext::default()
+            }),
+        })
+        .await;
+    assert!(!gw_extract.is_error);
+    assert_eq!(
+        gw_extract.structured_content.as_ref().unwrap()["adapter_applied"],
+        json!("qwen3.8-flash")
+    );
+    assert_eq!(gw_extract.telemetry.extract_calls, 1);
+    assert_eq!(gw_extract.telemetry.extract_urls_used, 1);
+    assert_eq!(gw_extract.telemetry.exchanges.as_ref().unwrap().len(), 2);
+    assert_eq!(gw_extract.telemetry.citations.len(), 1);
+    assert_eq!(gw_extract.telemetry.citations[0].kind, "extract");
+
+    // 4. C-ABI `reflex_search_call` `"configure"` + shorthand `"search"` round-trip
+    unsafe {
+        let h = reflex_search_load(std::ptr::null(), 0);
+        assert!(!h.is_null());
+
+        let cfg_req = serde_json::to_vec(&json!({
+            "search_url": format!("{base_url}/v1/search"),
+            "extract_url": format!("{base_url}/v1/extract"),
+            "default_api_key": "ydc-ffi-key"
+        }))
+        .unwrap();
+        let mut out_len = 0u64;
+        let ptr = reflex_search_call(
+            h,
+            b"configure".as_ptr(),
+            b"configure".len() as u64,
+            cfg_req.as_ptr(),
+            cfg_req.len() as u64,
+            &mut out_len,
+        );
+        assert!(!ptr.is_null());
+        reflex_search_buf_free(ptr, out_len);
+
+        // Shorthand `"search"` passing raw tool args directly without wrapping in `"args"`!
+        let s_req = serde_json::to_vec(&json!({
+            "intent": "Swiss 2022 CPI",
+            "sub_queries": [{ "query": "SNB 2022 CPI" }]
+        }))
+        .unwrap();
+        let mut s_len = 0u64;
+        let s_ptr = reflex_search_call(
+            h,
+            b"search".as_ptr(),
+            b"search".len() as u64,
+            s_req.as_ptr(),
+            s_req.len() as u64,
+            &mut s_len,
+        );
+        assert!(!s_ptr.is_null());
+        let s_val: Value =
+            serde_json::from_slice(std::slice::from_raw_parts(s_ptr, s_len as usize)).unwrap();
+        reflex_search_buf_free(s_ptr, s_len);
+        assert_eq!(s_val["is_error"], json!(false));
+        assert_eq!(s_val["telemetry"]["searches_used"], json!(1));
+
+        reflex_search_free(h);
+    }
 }

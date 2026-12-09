@@ -787,9 +787,13 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
 ];
 
 fn find_preset(slug_or_alias: &str) -> Option<&'static ModelCatalogEntry> {
-    let key = slug_or_alias.trim().to_ascii_lowercase();
+    let raw = slug_or_alias.trim().to_ascii_lowercase();
+    let key = raw
+        .strip_prefix("youdotcom/")
+        .or_else(|| raw.strip_prefix("you/"))
+        .unwrap_or(&raw);
     MODEL_CATALOG.iter().find(|p| {
-        p.slug.eq_ignore_ascii_case(&key) || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(&key))
+        p.slug.eq_ignore_ascii_case(key) || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(key))
     })
 }
 

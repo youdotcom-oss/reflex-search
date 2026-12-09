@@ -95,10 +95,7 @@ async fn enforces_header_only_adapter_transport_complete_descriptions_and_sep264
     // 2. Tools list: 3 tools, 100% recursive descriptions, and ZERO `adapter` field in search/extract inputSchema
     let tools = client.list_all_tools().await.expect("list tools");
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-    assert_eq!(
-        names,
-        vec!["reflex-search", "reflex-extract", "you-calibrate"]
-    );
+    assert_eq!(names, vec!["you-search", "you-extract", "you-calibrate"]);
 
     for t in &tools {
         let desc = t.description.as_deref().unwrap_or("").trim();
@@ -108,7 +105,7 @@ async fn enforces_header_only_adapter_transport_complete_descriptions_and_sep264
             t.name
         );
         let in_val = Value::Object((*t.input_schema).clone());
-        if t.name == "reflex-search" || t.name == "reflex-extract" {
+        if t.name == "you-search" || t.name == "you-extract" {
             assert!(
                 in_val["properties"].get("adapter").is_none(),
                 "Tool '{}' must NOT expose `adapter` in inputSchema (transport header only)",
@@ -325,7 +322,7 @@ async fn calibrates_from_rollout_traces_with_base_adapter_warm_start_and_structu
             "cited_urls": if i % 2 == 0 { vec![good_url.clone()] } else { Vec::<String>::new() },
             "tool_calls": [
                 {
-                    "tool": "reflex-search",
+                    "tool": "you-search",
                     "arguments": {
                         "intent": "Find FY2025 GAAP Data Center segment operating income",
                         "round": 1,
@@ -339,7 +336,7 @@ async fn calibrates_from_rollout_traces_with_base_adapter_warm_start_and_structu
                     }
                 },
                 {
-                    "tool": "reflex-extract",
+                    "tool": "you-extract",
                     "arguments": {
                         "document_intent": "Extract FY2025 Data Center operating income",
                         "round": 2

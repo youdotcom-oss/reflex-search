@@ -1,6 +1,6 @@
 # `reflex-search`
 
-Sans-I/O Rust SDK, C-ABI shared library (`libreflex_search`), and reference Model Context Protocol (`stdio`) server for **You.com Reflex Search, Extract, and Stateless System-1 Adapter Calibration (`v0.4.6`)**.
+Drop-in black-box Rust SDK, C-ABI shared library (`libreflex_search`), and reference Model Context Protocol (`stdio`) server for **You.com `you-search`, `you-extract`, and Stateless System-1 `you-calibrate` (`v0.5.0`)**.
 
 - **Code License (`reflex-search`, `reflex-mcp-stdio`, `skills/you-calibrate`):** [MIT](./LICENSE)
 - **Companion System-1 Weights ([`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search)):** Apache-2.0 (`int8` SIMD / Apple SME / AMX CPU inference in `~196 MB` RSS; zero GPU sidecars, zero external filter-LLM calls)
@@ -9,19 +9,24 @@ Sans-I/O Rust SDK, C-ABI shared library (`libreflex_search`), and reference Mode
 
 ## Architecture & Capabilities
 
-`reflex-search` separates pure CPU inference, ranking, BM25 windowing, SSRF validation, ZDR-safe caching, and adapter calibration from network transport I/O (`search_plan` / `search_reduce` and `extract_plan` / `extract_reduce`), so the exact same engine runs inside:
-1. **Rust applications** (`cargo add youdotcom-reflex-search` — library module `reflex_search`),
-2. **Python, TypeScript/Bun, Go, or C/C++ gateways** (`cdylib` shared library `libreflex_search.{so,dylib,dll}` — see [`include/reflex_search.h`](./include/reflex_search.h)), and
-3. **Standalone MCP clients** ([`examples/reflex-mcp-stdio`](./examples/reflex-mcp-stdio) built on [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk)).
+`reflex-search` (`youdotcom-reflex-search` on `crates.io`) powers three canonical agent tools:
+- **`you-search`** — parallel multi-facet web + licensed knowledge search with System-1 Gate-1 preflight, Gate-2 unified relevance ranking, multilingual set-shape detection, and `next_step` routing (`answer` | `read` | `revise` | `stop`).
+- **`you-extract`** — concurrent webpage & PDF extraction (`1–6` URLs/batch) with SSRF protection, `128 MB` ZDR-safe `PublicPageLru`, cache-first `blend` fallback, coverage-complementary BM25 windowing (`<= 16,000` chars), and `score_extract_relevance`.
+- **`you-calibrate`** — stateless in-RAM `< 4 KB` `int8` `rxa1.*` System-1 adapter fitting (`5`-fold CV + `95%` Wilson gate).
+
+Every consumer uses the **same progressive-disclosure runtime**:
+1. **Rust SDK (`ReflexRuntime`, default `runtime` feature):** Pooled HTTP/2 + keep-alive execution (`runtime.search(...)`, `runtime.extract(...)`, `runtime.execute(...)`), plus Sans-I/O `search_plan`/`search_reduce` and `extract_plan`/`extract_reduce` (`default-features = false` for WASM/custom transports).
+2. **Polyglot C-ABI (`libreflex_search.{so,dylib,dll}` — [`include/reflex_search.h`](./include/reflex_search.h)):** Drop-in `"search"`, `"extract"`, and `"execute"` ops for Python `ctypes`, Bun `bun:ffi`, Go `cgo`, and C/C++ — keeping multi-MB upstream SERP/document JSON inside Rust and crossing FFI once with the compact `<= 16 KB` windowed response.
+3. **Standalone MCP Server ([`examples/reflex-mcp-stdio`](./examples/reflex-mcp-stdio)):** Thin ~320-LOC `rmcp` transport wrapper around `ReflexRuntime`.
 
 ### Three In-Process System-1 Stages (`youdotcom/reflex-search` `v0.4.6`)
-1. **Gate 1 — Sub-Query Preflight (`search_plan`):** Fast-paths on-intent parallel sub-queries in `0 ms` (Unicode + CJK + short technical token aware), repairs malformed operators, deduplicates cross-turn `seen_query_hashes`, and prunes/ranks over-budget queries via `NoulHead` + `ChoiceHead` before spending upstream Search API calls.
-2. **Gate 2 — Unified Ranking, Multilingual Set-Shape Detection, & Routing (`search_reduce`):** Scores web highlights and licensed knowledge cards on a single calibrated relevance scale (`ChoiceHead` + `ScoreHead`), estimates counterfactual full-page read utility (`noul_hit_worth_reading`), detects exhaustive list/count intents across 12+ languages (`noul_intent_is_set_shaped`), and emits `evidence_coverage_score` + `next_step` (`answer` | `read` | `revise` | `stop`) conditioned on cumulative `Progress: round=r | prior_queries=q | prior_extracts=e`.
-3. **Parallel Extract Windowing & Intent Scoring (`extract_plan` / `extract_reduce`):** Enforces public-HTTP SSRF protections and a `128 MB` ZDR-safe `PublicPageLru`, selects coverage-complementary single or dual BM25 windows (`<= 16,000` total chars/batch), scores `score_extract_relevance` against each `document_intent`, and emits actionable `search_site_scoped` recovery hints on bare-root homepages or soft-404 shells.
+1. **Gate 1 — Sub-Query Preflight:** Fast-paths on-intent parallel sub-queries in `0 ms` (Unicode + CJK + short technical token aware), repairs malformed operators, deduplicates cross-turn `seen_query_hashes`, and prunes/ranks over-budget queries via `NoulHead` + `ChoiceHead`.
+2. **Gate 2 — Unified Ranking, Multilingual Set-Shape Detection, & Routing:** Scores web highlights and licensed knowledge cards on a single calibrated relevance scale (`ChoiceHead` + `ScoreHead`), estimates counterfactual full-page read utility (`noul_hit_worth_reading`), detects exhaustive list/count intents across 12+ languages (`noul_intent_is_set_shaped`), and emits `evidence_coverage_score` + `next_step` conditioned on cumulative `Progress: round=r | prior_queries=q | prior_extracts=e`.
+3. **Parallel Extract Windowing & Intent Scoring:** Enforces public-HTTP SSRF protections, selects single or dual disjoint BM25 windows (`<= 16,000` total chars/batch), scores `score_extract_relevance` against each `document_intent`, and emits actionable `search_site_scoped` recovery hints on bare-root homepages or soft-404 shells.
 
 ### Stateless `< 4 KB` `int8` Adapter Calibration (`you-calibrate` & `X-YDC-Adapter`)
 - Loads `calibration.json` from [`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) with pre-calibrated `< 4 KB` `int8` adapters (`reflex://adapters/catalog`, `reflex://adapters/model/<slug>`, plus `"identity"` pass-through for any uncataloged model).
-- Supports stateless in-RAM calibration (`pipeline::calibrate` / `you-calibrate` tool + embedded [`skills/you-calibrate`](./skills/you-calibrate/SKILL.md)), minting HMAC-SHA256 signed `rxa1.*` tokens (`< 4,096` bytes for HTTP/2 HPACK header indexing, zero server-side state, OOD fallback to universal `v0.4.6` heads).
+- Supports stateless in-RAM calibration (`runtime.calibrate(...)` / `you-calibrate` tool + embedded [`skills/you-calibrate`](./skills/you-calibrate/SKILL.md)), minting HMAC-SHA256 signed `rxa1.*` tokens (`< 4,096` bytes for HTTP/2 HPACK header indexing, zero server-side state, OOD fallback to universal `v0.4.6` heads).
 - **Production Multi-Tenant Note:** Set a private `REFLEX_ADAPTER_HMAC_SECRET` (and optional `REFLEX_ADAPTER_KID`) in production deployments.
 
 ---
@@ -47,58 +52,110 @@ Build outputs:
 
 ### 2. Model Weights (`Apache-2.0` on Hugging Face)
 
-No weight files are stored in this repository. At startup, `reflex-mcp-stdio` (or any host calling `reflex_search::weights::plan_artifact_downloads`) resolves and SHA-256-verifies the 6 checkpoint files from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.4.6` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
+No weight files are stored in this repository. Calling `ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await` (or C-ABI `"ensure_weights"`, or launching `reflex-mcp-stdio`) automatically streams and SHA-256-verifies all 6 checkpoint files from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.4.6` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
 
-### 3. Rust Sans-I/O Usage
+### 3. Rust Black-Box Usage (`ReflexRuntime`)
 
-```rust
+```rust,no_run
 use reflex_search::{
-    pipeline::{PlanContext, SearchPlanOutcome, search_plan, search_reduce},
-    s1_engine::S1Engine,
+    runtime::{ExtractRequest, ReflexRuntime, RuntimeConfig, SearchRequest},
     tool_specs::{ToolProjection, project_tool_contracts},
-    weights::default_artifact_cache_dir,
 };
 use serde_json::json;
 
-// Project canonical tool schemas to MCP, OpenAI Chat, OpenResponses, or Anthropic Messages:
-let openai_tools = project_tool_contracts(
-    ToolProjection::OpenAiChat { include_output_schema: false },
-    false,
-);
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    // 1. Export `you-search` & `you-extract` schemas for MCP, OpenAI, OpenResponses, or Anthropic:
+    let tools = project_tool_contracts(
+        ToolProjection::OpenAiChat { include_output_schema: false },
+        false,
+    );
 
-// Load CPU System-1 engine (~196 MB RSS in int8 mode):
-let engine = S1Engine::load(&default_artifact_cache_dir())?;
+    // 2. Initialize pooled runtime (reads `YDC_API_KEY`, downloads/verifies v0.4.6 weights once):
+    let runtime = ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await?;
 
-// Step 1 (Sans-I/O): Plan & preflight parallel sub-queries
-let plan = search_plan(
-    Some(&engine),
-    json!({
-        "intent": "What is the default TCP port for PostgreSQL?",
-        "round": 1,
-        "sub_queries": [{ "query": "PostgreSQL default TCP port" }]
-    }),
-    PlanContext::default(),
-);
-// Step 2: Execute `state.branches` over your HTTP client of choice, then call `search_reduce(...)`.
-# let _ = (openai_tools, plan);
-# Ok::<(), anyhow::Error>(())
+    // 3. Execute `you-search` end-to-end:
+    let search_out = runtime
+        .search(SearchRequest::new(json!({
+            "intent": "What is the default TCP port for PostgreSQL?",
+            "sub_queries": [{ "query": "PostgreSQL default TCP port" }]
+        })))
+        .await;
+
+    // 4. Execute `you-extract` end-to-end:
+    let extract_out = runtime
+        .extract(ExtractRequest::new(json!({
+            "round": 2,
+            "requests": [{
+                "url": "https://www.postgresql.org/docs/current/runtime-config-connection.html",
+                "document_intent": "Default port parameter value"
+            }]
+        })))
+        .await;
+
+    let _ = (tools, search_out, extract_out);
+    Ok(())
+}
 ```
 
-### 4. C-ABI Shared Library (`libreflex_search`)
+### 4. C-ABI Progressive-Disclosure Interface (`libreflex_search`)
 
 Include [`include/reflex_search.h`](./include/reflex_search.h) from C/C++, Python `ctypes`, Bun `bun:ffi`, or Go `cgo`:
-- `reflex_search_load(path_ptr, path_len)` → `*mut ReflexSearchHandle` (`NULL` / `0` for RRF-only mode)
-- `reflex_search_call(handle, op_ptr, op_len, req_ptr, req_len, &mut out_len)` → UTF-8 JSON buffer (`search_plan`, `search_reduce`, `extract_plan`, `extract_reduce`, `calibrate`, `tool_contracts`, `bm25_window`, `list_adapters`, `read_adapter`, `resolve_adapter`, `read_skill`, `plan_weights`, `decide_batch`, `last_error`)
-- `reflex_search_buf_free(ptr, len)` & `reflex_search_free(handle)`
+
+```jsonc
+// 1. Open-Source / CLI (uses YDC_API_KEY + api.you.com defaults — pass raw args directly):
+// reflex_search_call(h, "search", ...)
+{
+  "intent": "PostgreSQL default TCP port",
+  "sub_queries": [{ "query": "PostgreSQL default TCP port" }]
+}
+
+// 2. Public MCP Server (per-user OAuth Bearer or API key; HTTP 402 payment challenges returned in `upstream_error`):
+// reflex_search_call(h, "search" | "extract", ...)
+{
+  "args": { "intent": "...", "sub_queries": [{ "query": "..." }] },
+  "auth": { "bearer": "eyJhbGci..." },
+  "context": { "adapter_preset": "glm-5.4", "bypass_page_cache": true }
+}
+
+// 3. Internal Multi-Tenant Gateway (`"execute"` router + VPC endpoints + passthrough headers + budget cap):
+// reflex_search_call(h, "execute", ...)
+{
+  "tool": "you-search",
+  "args": { "intent": "...", "sub_queries": [{ "query": "..." }] },
+  "endpoints": {
+    "search_url": "http://index-nlb/v1/search",
+    "extract_url": "http://index-nlb/v1/extract"
+  },
+  "auth": {
+    "api_key": "ydc-...",
+    "headers": {
+      "X-Tenant-Id": "...",
+      "X-Retention-TTL-Seconds": "0",
+      "X-INTERNAL-CALLER": "grounded_inference",
+      "X-Request-Id": "..."
+    }
+  },
+  "context": {
+    "caller_model": "glm-5.4",
+    "max_branches": 8,
+    "host_round": 1,
+    "bypass_page_cache": true,
+    "debug_exchanges": true
+  }
+}
+```
 
 ---
 
 ## Running Tests
 
 ```bash
-# Runs all sans-I/O unit, schema, BM25, SSRF, adapter, C-ABI, and MCP wire tests
-# (plus live v0.4.6 S1Engine tests automatically when weights are cached):
+# Full workspace tests (Sans-I/O, black-box runtime, C-ABI, S1Engine v0.4.6, and stdio MCP):
 cargo test --workspace --release
+
+# Verify pure Sans-I/O build without tokio/reqwest:
+cargo check --no-default-features
 ```
 
 ---

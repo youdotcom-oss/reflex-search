@@ -363,7 +363,7 @@ fn coerce_extract_args(raw_args: &mut Value) {
     }
 }
 
-/// Pure Sans-I/O `reflex-search` Stage 1: input validation, Round-1 governance, hash dedupe, and Gate-1 S1 preflight.
+/// Pure Sans-I/O `you-search` Stage 1: input validation, Round-1 governance, hash dedupe, and Gate-1 S1 preflight.
 pub fn search_plan(
     engine: Option<&S1Engine>,
     mut raw_args: Value,
@@ -560,7 +560,7 @@ pub fn search_plan(
     if !fresh_subs.is_empty() && !repeat_subs.is_empty() {
         for (rep, _) in &repeat_subs {
             warnings.push(format!(
-                "Skipped cross-turn duplicate sub-query \"{}\"; issue a new facet or read prior evidence with reflex-extract.",
+                "Skipped cross-turn duplicate sub-query \"{}\"; issue a new facet or read prior evidence with you-extract.",
                 rep.query
             ));
         }
@@ -685,7 +685,7 @@ pub fn search_plan(
     }
 }
 
-/// Pure Sans-I/O `reflex-search` Stage 2: RRF fusion, mirror suppression, Gate-2 S1 ranking, and adapter calibration.
+/// Pure Sans-I/O `you-search` Stage 2: RRF fusion, Gate-2 S1 ranking, and adapter calibration.
 pub fn search_reduce(
     engine: Option<&S1Engine>,
     state: SearchPlanState,
@@ -1063,7 +1063,7 @@ pub fn search_reduce(
             && routing_difficulty != PerceivedDifficulty::Easy
         {
             next_step = NextStepHint::Read;
-            next_step_reason = "Read 1–2 selected primary URLs with reflex-extract when page details, tables, or full context are needed.".to_string();
+            next_step_reason = "Read 1–2 selected primary URLs with you-extract when page details, tables, or full context are needed.".to_string();
         } else {
             next_step = NextStepHint::Answer;
             recommended_extract_urls.truncate(1);
@@ -1101,7 +1101,7 @@ pub fn search_reduce(
         if !recommended_extract_urls.is_empty() {
             next_step = NextStepHint::Read;
             next_step_reason = format!(
-                "Round {round}: Avoid further search drift — extract recommended_extract_urls via reflex-extract, then synthesize your final answer."
+                "Round {round}: Avoid further search drift — extract recommended_extract_urls via you-extract, then synthesize your final answer."
             );
         } else {
             next_step = NextStepHint::Stop;
@@ -1349,7 +1349,7 @@ pub struct UpstreamExtractSlotResponse {
     pub transport_error: Option<String>,
 }
 
-/// Pure Sans-I/O `reflex-extract` Stage 1: SSRF check, ZDR-safe `PublicPageLru` lookup, and `/v1/extract` body planning.
+/// Pure Sans-I/O `you-extract` Stage 1: SSRF check, ZDR-safe `PublicPageLru` lookup, and `/v1/extract` body planning.
 pub fn extract_plan(
     engine: Option<&S1Engine>,
     page_cache: &mut PublicPageLru,
@@ -1593,7 +1593,7 @@ pub fn extract_plan(
     }
 }
 
-/// Pure Sans-I/O `reflex-extract` Stage 2: LRU population, BM25 windowing, `ScoreHead` scoring, and bare-root hints.
+/// Pure Sans-I/O `you-extract` Stage 2: LRU population, BM25 windowing, `ScoreHead` scoring, and bare-root hints.
 pub fn extract_reduce(
     engine: Option<&S1Engine>,
     page_cache: &mut PublicPageLru,
@@ -2030,7 +2030,10 @@ pub fn desugar_rollouts_and_structured_items(
         let mut extracted_meta: HashMap<String, (bool, f64)> = HashMap::new();
         let mut extract_call_count = 0usize;
         for tc in &r.tool_calls {
-            if tc.tool == "reflex-extract" || tc.tool == "reflex_extract" {
+            if matches!(
+                tc.tool.as_str(),
+                "you-extract" | "you_extract" | "reflex-extract" | "reflex_extract" | "extract"
+            ) {
                 extract_call_count += 1;
                 let doc_intent = tc
                     .arguments
@@ -2110,24 +2113,33 @@ pub fn desugar_rollouts_and_structured_items(
             zero_ext_count += 1;
         }
 
-        let last_search_idx = r
-            .tool_calls
-            .iter()
-            .rposition(|tc| tc.tool == "reflex-search" || tc.tool == "reflex_search");
+        let last_search_idx = r.tool_calls.iter().rposition(|tc| {
+            matches!(
+                tc.tool.as_str(),
+                "you-search" | "you_search" | "reflex-search" | "reflex_search" | "search"
+            )
+        });
 
         let mut running_prior_queries = 0usize;
         let mut running_prior_extracts = 0usize;
         for (tc_idx, tc) in r.tool_calls.iter().enumerate() {
-            if tc.tool == "reflex-extract" || tc.tool == "reflex_extract" {
+            if matches!(
+                tc.tool.as_str(),
+                "you-extract" | "you_extract" | "reflex-extract" | "reflex_extract" | "extract"
+            ) {
                 let n_ext = tc
                     .arguments
-                    .get("urls")
+                    .get("requests")
+                    .or_else(|| tc.arguments.get("urls"))
                     .and_then(Value::as_array)
                     .map_or(1, Vec::len);
                 running_prior_extracts = (running_prior_extracts + n_ext).min(128);
                 continue;
             }
-            if tc.tool != "reflex-search" && tc.tool != "reflex_search" {
+            if !matches!(
+                tc.tool.as_str(),
+                "you-search" | "you_search" | "reflex-search" | "reflex_search" | "search"
+            ) {
                 continue;
             }
             let cur_prior_queries = tc

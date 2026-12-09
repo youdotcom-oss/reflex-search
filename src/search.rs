@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use url::Url;
 
-pub const ZERO_RESULT_RETRY_GUIDANCE: &str = r#"Issue a new query — don't repeat this one. Ranked by what measurably rescues empty searches: first drop exact-phrase ("quoted") constraints, then widen with more common terms or a different facet — but keep domain filters (site:) unless the domain itself was wrong. If a prior search returned related sources, read one with reflex-extract before re-searching. After one retry, answer from what you have and mark the gap."#;
+pub const ZERO_RESULT_RETRY_GUIDANCE: &str = r#"Issue a new query — don't repeat this one. Ranked by what measurably rescues empty searches: first drop exact-phrase ("quoted") constraints, then widen with more common terms or a different facet — but keep domain filters (site:) unless the domain itself was wrong. If a prior search returned related sources, read one with you-extract before re-searching. After one retry, answer from what you have and mark the gap."#;
 
 const SUPPORTED_LANGUAGES: &[&str] = &[
     "AR", "EU", "BN", "BG", "CA", "ZH-HANS", "ZH-HANT", "HR", "CS", "DA", "NL", "EN", "EN-GB",

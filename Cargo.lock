@@ -1081,10 +1081,9 @@ dependencies = [
 
 [[package]]
 name = "reflex-mcp-stdio"
-version = "0.4.7"
+version = "0.5.0"
 dependencies = [
  "anyhow",
- "reqwest",
  "rmcp",
  "schemars",
  "serde",
@@ -2117,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "youdotcom-reflex-search"
-version = "0.4.7"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2127,10 +2126,12 @@ dependencies = [
  "memmap2",
  "rayon",
  "regex",
+ "reqwest",
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
  "url",
 ]
 
