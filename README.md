@@ -1,6 +1,6 @@
 # `reflex-search`
 
-Drop-in black-box Rust SDK, C-ABI shared library (`libreflex_search`), and reference Model Context Protocol (`stdio`) server for **You.com `you-search`, `you-extract`, and Stateless System-1 `you-calibrate` (`v0.5.0`)**.
+Drop-in black-box Rust SDK, C-ABI shared library (`libreflex_search`), and reference Model Context Protocol (`stdio`) server for **You.com `you-search`, `you-extract`, and Stateless System-1 `you-calibrate` (`v0.5.2` SDK · `v0.4.7` Weights)**.
 
 - **Code License (`reflex-search`, `reflex-mcp-stdio`, `skills/you-calibrate`):** [MIT](./LICENSE)
 - **Companion System-1 Weights ([`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search)):** Apache-2.0 (`int8` SIMD / Apple SME / AMX CPU inference in `~196 MB` RSS; zero GPU sidecars, zero external filter-LLM calls)
@@ -19,7 +19,7 @@ Every consumer uses the **same progressive-disclosure runtime**:
 2. **Polyglot C-ABI (`libreflex_search.{so,dylib,dll}` — [`include/reflex_search.h`](./include/reflex_search.h)):** Drop-in `"search"`, `"extract"`, and `"execute"` ops for Python `ctypes`, Bun `bun:ffi`, Go `cgo`, and C/C++ — keeping multi-MB upstream SERP/document JSON inside Rust and crossing FFI once with the compact `<= 16 KB` windowed response.
 3. **Standalone MCP Server ([`examples/reflex-mcp-stdio`](./examples/reflex-mcp-stdio)):** Thin ~320-LOC `rmcp` transport wrapper around `ReflexRuntime`.
 
-### Three In-Process System-1 Stages (`youdotcom/reflex-search` `v0.4.6`)
+### Three In-Process System-1 Stages (`youdotcom/reflex-search` `v0.4.7`)
 1. **Gate 1 — Sub-Query Preflight:** Fast-paths on-intent parallel sub-queries in `0 ms` (Unicode + CJK + short technical token aware), repairs malformed operators, deduplicates cross-turn `seen_query_hashes`, and prunes/ranks over-budget queries via `NoulHead` + `ChoiceHead`.
 2. **Gate 2 — Unified Ranking, Multilingual Set-Shape Detection, & Routing:** Scores web highlights and licensed knowledge cards on a single calibrated relevance scale (`ChoiceHead` + `ScoreHead`), estimates counterfactual full-page read utility (`noul_hit_worth_reading`), detects exhaustive list/count intents across 12+ languages (`noul_intent_is_set_shaped`), and emits `evidence_coverage_score` + `next_step` conditioned on cumulative `Progress: round=r | prior_queries=q | prior_extracts=e`.
 3. **Parallel Extract Windowing & Intent Scoring:** Enforces public-HTTP SSRF protections, selects single or dual disjoint BM25 windows (`<= 16,000` total chars/batch), scores `score_extract_relevance` against each `document_intent`, and emits actionable `search_site_scoped` recovery hints on bare-root homepages or soft-404 shells.
@@ -52,7 +52,7 @@ Build outputs:
 
 ### 2. Model Weights (`Apache-2.0` on Hugging Face)
 
-No weight files are stored in this repository. Calling `ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await` (or C-ABI `"ensure_weights"`, or launching `reflex-mcp-stdio`) automatically streams and SHA-256-verifies all 6 checkpoint files from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.4.6` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
+No weight files are stored in this repository. Calling `ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await` (or C-ABI `"ensure_weights"`, or launching `reflex-mcp-stdio`) automatically streams and SHA-256-verifies all 6 checkpoint files from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.4.7` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
 
 ### 3. Rust Black-Box Usage (`ReflexRuntime`)
 

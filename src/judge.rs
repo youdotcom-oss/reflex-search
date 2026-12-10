@@ -1483,11 +1483,14 @@ pub fn rank_and_route_with_s1_with_progress(
             && ((perceived_difficulty == PerceivedDifficulty::Easy && coverage_norm >= 0.55)
                 || (top_know_rel >= 0.68 && coverage_norm >= 0.45)
                 || (coverage_norm >= 0.76 && top_worth < 0.72)
-                || (c_ans >= 0.34 && coverage_norm >= 0.65)
+                || (highlights_sufficient_prob.is_none()
+                    && c_ans >= 0.34
+                    && coverage_norm >= 0.65)
                 || (eff_round == 1
                     && coverage_norm >= 0.48
                     && c_ans >= 0.14
-                    && highlights_sufficient_prob.is_some_and(|p| p >= r1_suf_thresh)));
+                    && highlights_sufficient_prob
+                        .is_some_and(|p| p >= r1_suf_thresh || (c_ans >= 0.52 && p >= 0.42))));
 
         let should_revise_weak = eff_round <= 2
             && !was_retried

@@ -28,11 +28,19 @@ async fn main() -> Result<()> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        match ensure_weights_in_dir(explicit_dir.as_deref(), None).await {
+        let resolved_dir = if let Some(ref dir) = explicit_dir
+            && dir.join("model.safetensors").exists()
+            && dir.join("heads.safetensors").exists()
+        {
+            Ok(dir.clone())
+        } else {
+            ensure_weights_in_dir(explicit_dir.as_deref(), None).await
+        };
+        match resolved_dir {
             Ok(dir) => match S1Engine::load(&dir) {
                 Ok(eng) => {
                     eprintln!(
-                        "[reflex-mcp] loaded reflex-search v0.4.6 CPU engine from {}",
+                        "[reflex-mcp] loaded reflex-search v0.4.7 CPU engine from {}",
                         dir.display()
                     );
                     Some(Arc::new(eng))
@@ -46,7 +54,7 @@ async fn main() -> Result<()> {
             },
             Err(err) => {
                 eprintln!(
-                    "[reflex-mcp] warning: failed to resolve v0.4.6 weights ({err:#}); using RRF fallback."
+                    "[reflex-mcp] warning: failed to resolve v0.4.7 weights ({err:#}); using RRF fallback."
                 );
                 None
             }

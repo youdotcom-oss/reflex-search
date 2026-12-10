@@ -1,5 +1,5 @@
 //! Sans-I/O checkpoint manifest, SHA-256 verification, and download planner
-//! for `youdotcom/reflex-search` (`v0.4.6`, Apache-2.0 weights on Hugging Face).
+//! for `youdotcom/reflex-search` (`v0.4.7`, Apache-2.0 weights on Hugging Face).
 
 use crate::adapter::ReflexAdapterWirePayload;
 use anyhow::{Context, Result, bail, ensure};
@@ -11,9 +11,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const REFLEX_MODEL_REPO: &str = "youdotcom/reflex-search";
-pub const REFLEX_MODEL_REV: &str = "0f4930ae97175da8934de9fa4cfd8c95bbf6503d";
+pub const REFLEX_MODEL_REV: &str = "7ee73f3e7ea2cab75afd24370598d7c4958e6887";
 
-/// Canonical 6-file `youdotcom/reflex-search` (`v0.4.6`) manifest and SHA-256 digests.
+/// Canonical 6-file `youdotcom/reflex-search` (`v0.4.7`) manifest and SHA-256 digests.
 pub const REFLEX_FILES: &[(&str, &str)] = &[
     (
         "model.safetensors",
@@ -21,7 +21,7 @@ pub const REFLEX_FILES: &[(&str, &str)] = &[
     ),
     (
         "heads.safetensors",
-        "263ec3c4c47394d6962a00d57d20ace9869752cba8d7b63316917502e321536a",
+        "f204df8a208b68c2344e8f4df5fa51d39e2d6af322f75b1a951fcad1a7935584",
     ),
     (
         "tokenizer.json",
@@ -29,7 +29,7 @@ pub const REFLEX_FILES: &[(&str, &str)] = &[
     ),
     (
         "heads.json",
-        "d0b135d7c2136ae88eac1d9a49f1277fdddd2fede370ce69ffdb00b668adc429",
+        "c38525a928fd82e31be7f214c9bf2d5549f9efac7aee7d8724f8c032de14f5c3",
     ),
     (
         "config.json",
@@ -37,7 +37,7 @@ pub const REFLEX_FILES: &[(&str, &str)] = &[
     ),
     (
         "calibration.json",
-        "9455392cd92eeb1a35ec66ef3bc07c87bcf4cfcb063a6a516e304945430ebf8c",
+        "5c1cb84c1f0ffa3268e21e2bed084c0725018408e1522596a217840f420e526e",
     ),
 ];
 
@@ -68,7 +68,10 @@ pub fn is_valid_calibration_file(path: &Path) -> bool {
     let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
         return false;
     };
-    if v.get("version").and_then(Value::as_str) != Some("0.4.6") {
+    if !matches!(
+        v.get("version").and_then(Value::as_str),
+        Some("0.4.7" | "0.4.6")
+    ) {
         return false;
     }
     let Some(map) = v.get("model_adapters").and_then(Value::as_object) else {
@@ -108,7 +111,7 @@ pub fn default_artifact_cache_dir() -> PathBuf {
         return PathBuf::from(xdg)
             .join("youdotcom")
             .join("reflex-search")
-            .join("v0.4.6");
+            .join("v0.4.7");
     }
     if let Ok(home) = std::env::var("HOME")
         && !home.trim().is_empty()
@@ -117,12 +120,12 @@ pub fn default_artifact_cache_dir() -> PathBuf {
             .join(".cache")
             .join("youdotcom")
             .join("reflex-search")
-            .join("v0.4.6");
+            .join("v0.4.7");
     }
     std::env::temp_dir()
         .join("youdotcom")
         .join("reflex-search")
-        .join("v0.4.6")
+        .join("v0.4.7")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
