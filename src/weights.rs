@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const REFLEX_MODEL_REPO: &str = "youdotcom/reflex-search";
-pub const REFLEX_MODEL_REV: &str = "2bd68b01f4e8516ab49ceae2f8b3acc95ff80444";
+pub const REFLEX_MODEL_REV: &str = "2ef7ba54e798781772537c886786d1b2a411fbcf";
 
 /// Canonical 6-file `youdotcom/reflex-search` (`v0.4.7`) manifest and SHA-256 digests.
 pub const REFLEX_FILES: &[(&str, &str)] = &[
@@ -37,7 +37,7 @@ pub const REFLEX_FILES: &[(&str, &str)] = &[
     ),
     (
         "calibration.json",
-        "fb676ada04938794b472feff242eebefd0790f3740e227ce6d2afcadd5ff9a39",
+        "5300f6c3476d1477dc376e5ac770a1d7d4279a0002acf157979cde9d5c82caae",
     ),
 ];
 
