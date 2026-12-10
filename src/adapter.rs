@@ -652,6 +652,63 @@ pub fn is_set_shaped(
     set_shape_probability(p_base, state_z, adapter).map(|p| p >= threshold)
 }
 
+const DEFAULT_V046_R1_SUFFICIENT_W_I8: &str = "5+IFFijqWtQbDBX+sxqe+s8aM/g95QzOuiMh7y0G6R5SJ7ABMgABHhmvLyP0Sr/qDvZKEvcIMtOCHc7548zoB88s9ecdwUb4LAoRMvLMNeAt7tTsOMkA/eb/8j4GLv/f7TEp7AQzvykbqDL4K/3JDLj2CBpA/fwqGg7O4Koy4d3X+gXZ2WEms/PSLPX7MkjqAE6lEPD2EeYgHfetrP7UvUE7BwoMGQ0wSQbRywDjEGBB0hi75S3yHgTiRizFJdf14hbq2yEDNgwV1f3XTisNEjG73e0o5eTeNeLL4y3r3PsZ4gsT9Tj69dkS3jJQ8tXn8gXtd8xdwCAy6fKnux4dQtrAGQApBBUyYCLWCAnyK+MP4yP8IeQbLA/h9TfyOvcLENr5Huj47AAgNOeB0Abw1u/bI1HO7hPiDgMuMucqBRXQE+fa8jQL/xkSDhDQCCkPPyQN3PfkSyUwMw8eJCg1HgjXKR/u7xYP+DkI7tcWE/MAL9Uq/j8H0Ck/3gEiPdMO3vYn/NjZCfAwygwg7NIN9uwV/TD19gHw68kfxr8QxgbfJB3suxjlEQYS5/4AFLcmFGoY3jAi4On5GendRx4w68v3St/h/BMk7SwS9Arf5RG5MfHXS/LS8jUDHwkA49EOADMOERTx6Qfs5dMTICLB5gwDNtklErch/Tc27P/Y6gfm8On8+M0qFg7/+AoT+f38CAm58OULGATwAQroDQkmGwsFROryFEXpARH8LwglO8IS4gzk3uwPGd3zp9gCniMACfwN4AnZOqzq9PgD0+35CwML0hwID9AN9hQq4QXPI/kj+O0N+g/vHRci8rHh5gX58vPozCAayREYGesTCDUrEikEUOb0DwLKCTYPMcIsAtMP3/Yr4B7q5fTrGQAY1BffryT4/MryDf31LjfTDtocER4Q8Qwj3M4lCBVBJvT+PsYK7/8n7RsjIQXiLR0p7e360u31PQPxDbIW9+n1/fIbzAkTBuL43j0LCe8SFPDqFhX+BQPnGlHkAdwb+ObkAigT";
+const DEFAULT_V046_R1_SUFFICIENT_SCALE: f64 = 0.010089;
+const DEFAULT_V046_R1_SUFFICIENT_BIAS: f64 = 0.791002;
+
+/// Calibrated Round-1 `P(highlights_sufficient | summary_z)` (`0..1`) over the `768`-d Gate-2
+/// summary embedding (`0.0 ms` extra encoder latency).
+///
+/// Honors `calibration.json["r1_highlights_sufficient"]` when present (or `false` to disable),
+/// falling back to the Discovery-fitted `v0.4.6` `int8` probe when `encoder_fingerprint` matches
+/// [`CURRENT_ENCODER_FINGERPRINT`].
+pub fn r1_highlights_sufficient_prob(
+    state_z: Option<&[f32]>,
+    artifact_cal: Option<&serde_json::Value>,
+) -> Option<f64> {
+    if std::env::var("REFLEX_DISABLE_R1_PROBE")
+        .ok()
+        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+    {
+        return None;
+    }
+    let z = state_z?;
+    if z.len() < STATE_DIM {
+        return None;
+    }
+
+    if let Some(cfg) = artifact_cal.and_then(|c| c.get("r1_highlights_sufficient")) {
+        if cfg.as_bool() == Some(false) {
+            return None;
+        }
+        let w_i8 = cfg.get("w_i8").and_then(serde_json::Value::as_str)?;
+        let scale = cfg.get("w_scale").and_then(serde_json::Value::as_f64)?;
+        let bias = cfg
+            .get("bias")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let w = decode_int8_vec(w_i8, scale, STATE_DIM).ok()?;
+        let logit = (dot768(&w, z) + bias).clamp(-14.0, 14.0);
+        return Some(1.0 / (1.0 + (-logit).exp()));
+    }
+
+    if expected_fingerprint_for_artifact(artifact_cal) != CURRENT_ENCODER_FINGERPRINT {
+        return None;
+    }
+
+    static DEFAULT_WEIGHTS: OnceLock<Vec<f32>> = OnceLock::new();
+    let w = DEFAULT_WEIGHTS.get_or_init(|| {
+        decode_int8_vec(
+            DEFAULT_V046_R1_SUFFICIENT_W_I8,
+            DEFAULT_V046_R1_SUFFICIENT_SCALE,
+            STATE_DIM,
+        )
+        .expect("valid embedded v0.4.6 r1_highlights_sufficient int8 probe")
+    });
+    let logit = (dot768(w, z) + DEFAULT_V046_R1_SUFFICIENT_BIAS).clamp(-14.0, 14.0);
+    Some(1.0 / (1.0 + (-logit).exp()))
+}
+
 pub fn apply_adapter_prob_shift(
     p_base: f64,
     state_z: Option<&[f32]>,

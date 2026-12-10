@@ -128,6 +128,8 @@ pub struct Gate2Outcome {
     pub evidence_coverage_score: f64,
     /// `P(set-shaped intent)` from the fitted `set_shape` head over the summary state, when installed.
     pub set_shape_prob: Option<f64>,
+    /// `P(highlights_sufficient | summary_z)` from the calibrated Round-1 linear probe, when evaluated.
+    pub highlights_sufficient_prob: Option<f64>,
     pub next_step: NextStepHint,
     pub next_step_reason: String,
     pub recommended_extract_urls: Vec<String>,
@@ -1006,22 +1008,9 @@ pub fn rank_and_route_with_s1_with_progress(
             }
         }),
     );
-    let need_summary_z = adapter.is_some_and(|ad| {
-        let stop_needs_z = ad.next_step_stop.is_some()
-            && (ad
-                .next_step_stop
-                .as_ref()
-                .and_then(|s| s.w.as_ref())
-                .is_some()
-                || !ad.centroids.is_empty());
-        let set_needs_z = ad.set_shape.is_some()
-            && (ad.set_shape.as_ref().and_then(|s| s.w.as_ref()).is_some()
-                || !ad.centroids.is_empty());
-        stop_needs_z || set_needs_z
-    });
-    if need_summary_z {
-        summary_qs.insert("state_z".to_string(), json!({ "type": "state_z" }));
-    }
+    // Always extract `state_z` on the Gate-2 summary item (`0.0 ms` extra forward pass) so
+    // adapter shifts and the Round-1 `highlights_sufficient` probe operate on `summary_z`.
+    summary_qs.insert("state_z".to_string(), json!({ "type": "state_z" }));
     pass_items.push(json!({
         "model": "reflex-search-0.4.6",
         "state": { "__s1_doc_kind": "fanout_summary", "text": fused_summary_text },
@@ -1435,6 +1424,16 @@ pub fn rank_and_route_with_s1_with_progress(
     let c_rev = (p_ns_rev / ns_mass).min(1.0);
     let c_stop = (p_ns_stop / ns_mass).min(1.0);
 
+    let highlights_sufficient_prob = if eff_round == 1 {
+        crate::adapter::r1_highlights_sufficient_prob(
+            summary_z.as_deref(),
+            Some(engine.artifact_calibration()),
+        )
+        .map(round3)
+    } else {
+        None
+    };
+
     let (next_step, next_step_reason, recommended_extract_urls) = if kept.is_empty()
         || (pool_truly_abstained && top_score < 0.16)
     {
@@ -1473,11 +1472,22 @@ pub fn rank_and_route_with_s1_with_progress(
         let is_simple_lookup = !is_broad_research
             && !intent_needs_full_page_read(intent, perceived_difficulty)
             && !unverified_quote;
+        let r1_suf_thresh = if min_ans_round >= 3 {
+            0.66
+        } else if broad_taper_opt.is_some() {
+            0.56
+        } else {
+            0.60
+        };
         let direct_answer_ready = is_simple_lookup
             && ((perceived_difficulty == PerceivedDifficulty::Easy && coverage_norm >= 0.55)
                 || (top_know_rel >= 0.68 && coverage_norm >= 0.45)
                 || (coverage_norm >= 0.76 && top_worth < 0.72)
-                || (c_ans >= 0.34 && coverage_norm >= 0.65));
+                || (c_ans >= 0.34 && coverage_norm >= 0.65)
+                || (eff_round == 1
+                    && coverage_norm >= 0.48
+                    && c_ans >= 0.14
+                    && highlights_sufficient_prob.is_some_and(|p| p >= r1_suf_thresh)));
 
         let should_revise_weak = eff_round <= 2
             && !was_retried
@@ -1519,14 +1529,19 @@ pub fn rank_and_route_with_s1_with_progress(
             let raw_should_read = if direct_answer_ready {
                 false
             } else if eff_round == 1 {
+                let r1_read_signal = if highlights_sufficient_prob.is_some() {
+                    c_read >= 0.54
+                } else {
+                    top_worth >= 0.58
+                };
                 is_broad_research
                     || intent_needs_full_page_read(intent, perceived_difficulty)
                     || unverified_quote
                     || (perceived_difficulty == PerceivedDifficulty::Medium
-                        && (c_ans < 0.275 || coverage_norm < 0.58 || top_worth >= 0.58))
+                        && (c_ans < 0.275 || coverage_norm < 0.58 || r1_read_signal))
                     || (perceived_difficulty == PerceivedDifficulty::Easy
                         && coverage_norm < 0.34
-                        && top_worth >= 0.58)
+                        && r1_read_signal)
             } else if eff_round == 2 {
                 if is_broad_research {
                     unverified_quote || top_worth >= 0.56 || coverage_norm < 0.54 || c_read >= 0.54
@@ -1615,6 +1630,7 @@ pub fn rank_and_route_with_s1_with_progress(
         filtered_count,
         evidence_coverage_score: round3(coverage_norm),
         set_shape_prob,
+        highlights_sufficient_prob,
         next_step,
         next_step_reason,
         recommended_extract_urls,

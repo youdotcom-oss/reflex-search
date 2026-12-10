@@ -968,6 +968,7 @@ pub fn search_reduce(
     let filtered_returns: usize;
     let mut coverage_score: Option<f64> = None;
     let mut set_shape_prob: Option<f64> = None;
+    let mut highlights_sufficient_prob: Option<f64> = None;
     let mut next_step: NextStepHint;
     let mut next_step_reason: String;
     let mut recommended_extract_urls: Vec<String>;
@@ -994,6 +995,7 @@ pub fn search_reduce(
         filtered_returns = g2.filtered_count;
         coverage_score = Some(g2.evidence_coverage_score);
         set_shape_prob = g2.set_shape_prob;
+        highlights_sufficient_prob = g2.highlights_sufficient_prob;
         next_step = g2.next_step;
         next_step_reason = g2.next_step_reason;
         recommended_extract_urls = g2.recommended_extract_urls;
@@ -1258,6 +1260,9 @@ pub fn search_reduce(
     if let Some(sp) = set_shape_prob {
         reflex_meta.insert("set_shape_prob".to_string(), json!(sp));
         reflex_meta.insert("set_answer".to_string(), json!(sp >= 0.5));
+    }
+    if let Some(hsp) = highlights_sufficient_prob {
+        reflex_meta.insert("highlights_sufficient_prob".to_string(), json!(hsp));
     }
     reflex_meta.insert("next_step".to_string(), json!(next_step.as_str()));
     reflex_meta.insert("used_s1".to_string(), json!(used_s1));
