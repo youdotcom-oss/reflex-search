@@ -413,7 +413,8 @@ fn loads_v046_calibration_json_and_17_model_int8_adapters() {
     let eng = S1Engine::load(&v046_dir).expect("load v0.4.6 S1Engine");
     let cal = eng.artifact_calibration();
     assert!(matches!(cal["version"].as_str(), Some("0.4.7" | "0.4.6")));
-    assert_eq!(cal["model_adapters"].as_object().unwrap().len(), 17);
+    // 17 catalog models plus optional non-catalog entries (e.g. ergo-1.0) added via Discovery hillclimb.
+    assert!(cal["model_adapters"].as_object().unwrap().len() >= 17);
 
     // Unknown/anonymous caller resolves cleanly to unshifted v0.4.6 identity
     let def_res = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
@@ -453,9 +454,7 @@ fn loads_v046_calibration_json_and_17_model_int8_adapters() {
         );
     }
     for slug in [
-        "glm-5.4",
         "glm-5.3",
-        "glm-5.3-flash",
         "qwen4-max",
         "qwen3.8-max",
         "kimi-k3",
@@ -484,6 +483,42 @@ fn loads_v046_calibration_json_and_17_model_int8_adapters() {
             "{slug} should resolve to explicit identity"
         );
     }
+
+    // Discovery-hillclimbed per-model policies (v0.4.7.2): R1 floors + ergo over-searcher preset.
+    for (slug, want_floor) in [
+        ("glm-5.4", 0.70),
+        ("glm-5.3-flash", 0.70),
+        ("minimax-m3", 0.70),
+    ] {
+        let r = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+            Some(cal),
+            Some(slug),
+            None,
+            None,
+            None,
+            "secret",
+            "k1",
+        );
+        let ad = r.adapter.unwrap_or_else(|| panic!("missing {slug}"));
+        assert_eq!(
+            ad.policy.r1_highlight_floor,
+            Some(want_floor),
+            "{slug} R1 floor"
+        );
+    }
+    let ergo = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+        Some(cal),
+        Some("ergo-1.0"),
+        None,
+        None,
+        None,
+        "secret",
+        "k1",
+    )
+    .adapter
+    .expect("ergo adapter");
+    assert_eq!(ergo.policy.broad_taper_round, Some(5));
+    assert_eq!(ergo.policy.round3_max_extract_urls, Some(1));
 }
 
 #[test]
