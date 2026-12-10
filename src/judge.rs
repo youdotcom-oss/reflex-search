@@ -1472,12 +1472,20 @@ pub fn rank_and_route_with_s1_with_progress(
         let is_simple_lookup = !is_broad_research
             && !intent_needs_full_page_read(intent, perceived_difficulty)
             && !unverified_quote;
-        let r1_suf_thresh = if min_ans_round >= 3 {
+        let ladder_thresh = if min_ans_round >= 3 {
             0.66
         } else if broad_taper_opt.is_some() {
             0.56
         } else {
             0.60
+        };
+        let explicit_floor = adapter.and_then(|a| a.policy.r1_highlight_floor);
+        let r1_suf_thresh = explicit_floor.unwrap_or(ladder_thresh);
+        let r1_probe_disabled = r1_suf_thresh >= 1.0;
+        let r1_side_door_floor = if explicit_floor.is_some() {
+            (r1_suf_thresh - 0.18_f64).max(0.42)
+        } else {
+            0.42
         };
         let direct_answer_ready = is_simple_lookup
             && ((perceived_difficulty == PerceivedDifficulty::Easy && coverage_norm >= 0.55)
@@ -1487,10 +1495,12 @@ pub fn rank_and_route_with_s1_with_progress(
                     && c_ans >= 0.34
                     && coverage_norm >= 0.65)
                 || (eff_round == 1
+                    && !r1_probe_disabled
                     && coverage_norm >= 0.48
                     && c_ans >= 0.14
-                    && highlights_sufficient_prob
-                        .is_some_and(|p| p >= r1_suf_thresh || (c_ans >= 0.52 && p >= 0.42))));
+                    && highlights_sufficient_prob.is_some_and(|p| {
+                        p >= r1_suf_thresh || (c_ans >= 0.52 && p >= r1_side_door_floor)
+                    })));
 
         let should_revise_weak = eff_round <= 2
             && !was_retried

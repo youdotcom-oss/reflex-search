@@ -99,6 +99,9 @@ pub struct AdapterPolicyWire {
     /// Search round (`4..9`) at which broad multi-facet searches begin tapering from `"read"` to `"answer"` when coverage suffices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broad_taper_round: Option<u8>,
+    /// Per-model Round-1 `P(highlights_sufficient)` floor (`0.50..1.00`) required before Gate 2 may emit `"answer"` on Turn 1 via the sufficiency probe. `1.0` disables the Round-1 probe path entirely for this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r1_highlight_floor: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,6 +148,7 @@ pub struct ParsedAdapterPolicy {
     pub doc_meets_intent_floor: Option<f64>,
     pub min_answer_round: Option<u8>,
     pub broad_taper_round: Option<u8>,
+    pub r1_highlight_floor: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +180,7 @@ impl VerifiedReflexAdapter {
             && self.policy.doc_meets_intent_floor.is_none()
             && self.policy.min_answer_round.is_none()
             && self.policy.broad_taper_round.is_none()
+            && self.policy.r1_highlight_floor.is_none()
     }
 }
 
@@ -336,6 +341,7 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
         doc_meets_intent_floor: p.doc_meets_intent_floor.map(|v| v.clamp(0.38, 0.62)),
         min_answer_round: p.min_answer_round.map(|v| v.clamp(1, 10)),
         broad_taper_round: p.broad_taper_round.map(|v| v.clamp(4, 9)),
+        r1_highlight_floor: p.r1_highlight_floor.map(|v| v.clamp(0.50, 1.00)),
     };
     Ok(VerifiedReflexAdapter {
         kid: if wire.kid.is_empty() {
@@ -1677,6 +1683,9 @@ pub fn fit_calibrated_adapter_from_cases_with_artifact(
         broad_taper_round: base_preset
             .as_ref()
             .and_then(|b| b.policy.broad_taper_round),
+        r1_highlight_floor: base_preset
+            .as_ref()
+            .and_then(|b| b.policy.r1_highlight_floor),
     };
     if let Some(ov) = policy_overrides {
         if ov.round2_hard_ceiling.is_some() {
@@ -1700,6 +1709,9 @@ pub fn fit_calibrated_adapter_from_cases_with_artifact(
         if ov.broad_taper_round.is_some() {
             merged_pol.broad_taper_round = ov.broad_taper_round;
         }
+        if ov.r1_highlight_floor.is_some() {
+            merged_pol.r1_highlight_floor = ov.r1_highlight_floor;
+        }
     }
 
     let has_pol = merged_pol.round2_hard_ceiling.is_some()
@@ -1708,7 +1720,8 @@ pub fn fit_calibrated_adapter_from_cases_with_artifact(
         || merged_pol.bare_root_min_score.is_some()
         || merged_pol.doc_meets_intent_floor.is_some()
         || merged_pol.min_answer_round.is_some()
-        || merged_pol.broad_taper_round.is_some();
+        || merged_pol.broad_taper_round.is_some()
+        || merged_pol.r1_highlight_floor.is_some();
 
     let slug = match base_preset
         .as_ref()
@@ -2092,6 +2105,7 @@ pub fn fit_joint_calibrated_adapter_with_artifact(
             .and_then(|b| b.policy.doc_meets_intent_floor),
         min_answer_round: prior_ad.as_ref().and_then(|b| b.policy.min_answer_round),
         broad_taper_round: prior_ad.as_ref().and_then(|b| b.policy.broad_taper_round),
+        r1_highlight_floor: prior_ad.as_ref().and_then(|b| b.policy.r1_highlight_floor),
     };
     for ov in [inferred_policy, explicit_policy].into_iter().flatten() {
         if ov.round2_hard_ceiling.is_some() {
@@ -2115,6 +2129,9 @@ pub fn fit_joint_calibrated_adapter_with_artifact(
         if ov.broad_taper_round.is_some() {
             merged_pol.broad_taper_round = ov.broad_taper_round;
         }
+        if ov.r1_highlight_floor.is_some() {
+            merged_pol.r1_highlight_floor = ov.r1_highlight_floor;
+        }
     }
     let has_pol = merged_pol.round2_hard_ceiling.is_some()
         || merged_pol.round3_max_extract_urls.is_some()
@@ -2122,7 +2139,8 @@ pub fn fit_joint_calibrated_adapter_with_artifact(
         || merged_pol.bare_root_min_score.is_some()
         || merged_pol.doc_meets_intent_floor.is_some()
         || merged_pol.min_answer_round.is_some()
-        || merged_pol.broad_taper_round.is_some();
+        || merged_pol.broad_taper_round.is_some()
+        || merged_pol.r1_highlight_floor.is_some();
 
     let slug = match prior_ad
         .as_ref()
