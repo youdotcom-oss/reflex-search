@@ -26,7 +26,7 @@ Every consumer uses the **same progressive-disclosure runtime**:
 
 ### Stateless `< 4 KB` `int8` Adapter Calibration (`you-calibrate` & `X-YDC-Adapter`)
 - Loads `calibration.json` from [`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) with pre-calibrated `< 4 KB` `int8` adapters (`reflex://adapters/catalog`, `reflex://adapters/model/<slug>`, plus `"identity"` pass-through for any uncataloged model).
-- Supports stateless in-RAM calibration (`runtime.calibrate(...)` / `you-calibrate` tool + embedded [`skills/you-calibrate`](./skills/you-calibrate/SKILL.md)), minting HMAC-SHA256 signed `rxa1.*` tokens (`< 4,096` bytes for HTTP/2 HPACK header indexing, zero server-side state, OOD fallback to universal `v0.4.6` heads).
+- Supports stateless in-RAM calibration (`runtime.calibrate(...)` / `you-calibrate` tool + embedded [`skills/you-calibrate`](./skills/you-calibrate/SKILL.md)), minting HMAC-SHA256 signed `rxa1.*` tokens (`< 4,096` bytes for HTTP/2 HPACK header indexing, zero server-side state, OOD fallback to universal `v0.4.7` heads).
 - **Production Multi-Tenant Note:** Set a private `REFLEX_ADAPTER_HMAC_SECRET` (and optional `REFLEX_ADAPTER_KID`) in production deployments.
 
 ---
@@ -65,13 +65,19 @@ use serde_json::json;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // 1. Export `you-search` & `you-extract` schemas for MCP, OpenAI, OpenResponses, or Anthropic:
+    // 1. Project `you-search` & `you-extract` tool definitions for your target wire format.
+    //    `OpenAiChat { include_output_schema: false }`: the OpenAI Chat Completions `function` tool
+    //    spec only accepts name/description/parameters — `output_schema` is rejected under strict
+    //    function-calling, so it is omitted on the LLM wire. The output schema is NOT lost:
+    //    `ToolProjection::Mcp` always carries `outputSchema`, and `include_output_schema: true`
+    //    exposes it for SDK inspection / structuredContent validation. The runtime always returns
+    //    structuredContent conforming to the output schema regardless of projection.
     let tools = project_tool_contracts(
         ToolProjection::OpenAiChat { include_output_schema: false },
         false,
     );
 
-    // 2. Initialize pooled runtime (reads `YDC_API_KEY`, downloads/verifies v0.4.6 weights once):
+    // 2. Initialize pooled runtime (reads `YDC_API_KEY`, downloads/verifies v0.4.7 weights once):
     let runtime = ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await?;
 
     // 3. Execute `you-search` end-to-end:
@@ -151,7 +157,7 @@ Include [`include/reflex_search.h`](./include/reflex_search.h) from C/C++, Pytho
 ## Running Tests
 
 ```bash
-# Full workspace tests (Sans-I/O, black-box runtime, C-ABI, S1Engine v0.4.6, and stdio MCP):
+# Full workspace tests (Sans-I/O, black-box runtime, C-ABI, S1Engine v0.4.7, and stdio MCP):
 cargo test --workspace --release
 
 # Verify pure Sans-I/O build without tokio/reqwest:
