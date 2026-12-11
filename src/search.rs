@@ -227,6 +227,11 @@ pub fn prepare_fanout_sub_query(
     {
         return Err("crawl_timeout must be between 1 and 60".to_string());
     }
+    if let Some(kc) = sub.knowledge_count
+        && !(1..=25).contains(&kc)
+    {
+        return Err("knowledge_count must be between 1 and 25".to_string());
+    }
 
     let effective_extraction = if round >= 2 {
         sub.extraction.unwrap_or(SearchExtractionMode::Highlights)
@@ -239,9 +244,9 @@ pub fn prepare_fanout_sub_query(
         None
     };
     let effective_knowledge = if round >= 2 {
-        sub.knowledge.unwrap_or(KnowledgeMode::Core)
+        sub.knowledge.unwrap_or(KnowledgeMode::Standard)
     } else {
-        KnowledgeMode::Core
+        KnowledgeMode::Standard
     };
     let raw_count = sub.count.unwrap_or(10);
     let effective_count = if round >= 2 {
@@ -304,8 +309,19 @@ pub fn prepare_fanout_sub_query(
         "language".to_string(),
         json!(normalized.language.unwrap_or_else(|| "EN".to_string())),
     );
-    if effective_knowledge == KnowledgeMode::Core {
-        body.insert("knowledge".to_string(), json!("core"));
+    match effective_knowledge {
+        KnowledgeMode::Standard => {
+            body.insert("knowledge".to_string(), json!({ "mode": "standard" }));
+        }
+        KnowledgeMode::Pro => {
+            let mut k = Map::new();
+            k.insert("mode".to_string(), json!("pro"));
+            if let Some(kc) = sub.knowledge_count {
+                k.insert("count".to_string(), json!(kc));
+            }
+            body.insert("knowledge".to_string(), Value::Object(k));
+        }
+        KnowledgeMode::Off => {}
     }
     if let Some(ref c) = normalized.country {
         body.insert("country".to_string(), json!(c));

@@ -1168,6 +1168,7 @@ fn multilingual_cjk_cyrillic_arabic_and_two_char_tokens_work_across_preflight_an
                 extraction: None,
                 extraction_source: None,
                 knowledge: None,
+                knowledge_count: None,
                 safesearch: None,
                 crawl_timeout: None,
                 exclude_domains: None,

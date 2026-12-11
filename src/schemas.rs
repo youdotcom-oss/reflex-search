@@ -69,12 +69,16 @@ impl ExtractionSource {
     }
 }
 
-/// Hybrid control (round >= 2): `"core"` (default, licensed knowledge) or `"off"`.
+/// Licensed-knowledge retrieval mode (caller control on round >= 2; round 1 always uses licensed knowledge):
+/// `"standard"` (default, licensed-data answers), `"pro"` (adds structured people/companies lists), or `"off"`.
+/// `"core"` is a deprecated alias for `"standard"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum KnowledgeMode {
     #[default]
-    Core,
+    #[serde(alias = "core")]
+    Standard,
+    Pro,
     Off,
 }
 
@@ -117,9 +121,12 @@ pub struct FanoutSubQueryInput {
     /// Hybrid control (round >= 2, valid only when `extraction` is `"full_page"`): `"blend"`, `"cache"`, or `"fetch"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extraction_source: Option<ExtractionSource>,
-    /// Hybrid control (round >= 2): `"core"` (default, licensed knowledge) or `"off"`.
+    /// Licensed-knowledge mode (round >= 2; round 1 always uses licensed knowledge): `"standard"` (default, licensed-data answers), `"pro"` (adds structured people/companies lists), or `"off"`. `"core"` is a deprecated alias for `"standard"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub knowledge: Option<KnowledgeMode>,
+    /// Rows per people/companies list card when `knowledge` is `"pro"` (1–25, default 10). Ignored outside `"pro"` mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knowledge_count: Option<u8>,
     /// Hybrid control: content-moderation filter (`off`, `moderate`, or `strict`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safesearch: Option<SafesearchMode>,
