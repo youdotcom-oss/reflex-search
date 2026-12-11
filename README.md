@@ -168,7 +168,7 @@ answer quality, and only sustained saturation (wait exceeded) degrades.
 | `REFLEX_S1_WORKERS` / `RuntimeConfig.s1_max_concurrency` | `4` | Concurrent S1 compute stages admitted before queueing. |
 | `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `10_000` | Bounded wait (ms) for a compute permit before RRF fallback. |
 | `RAYON_NUM_THREADS` | auto (cgroup-aware) | Encoder thread pool; `max_in_flight()` derives from it. |
-| `EG2_WEIGHTS` | `bf16` | `int8` halves weight memory (~196 MB RSS) with identical results. |
+| `EG2_WEIGHTS` | `bf16` | `int8` halves weight memory (~196 MB RSS). Quantization is **lossy** vs `bf16` (not bit-identical); ranking is stable in practice but validate on your holdout before switching. |
 
 Per-stage S1 timing and forward-pass/token counts are reported in `_meta["you/reflex"]["s1_stages"]`
 (`plan`/`reduce`, each with `ms`, `state_passes`, `prompt_passes`, `state_tokens`, `prompt_tokens`) and
@@ -178,7 +178,19 @@ Per-stage S1 timing and forward-pass/token counts are reported in `_meta["you/re
 RSS), but Gate-2 ranking is CPU-bound (~7–15 s/search on 2 cores). Set `REFLEX_S1_WORKERS=2` to match the
 core count and raise `REFLEX_S1_ACQUIRE_TIMEOUT_MS` (e.g. `20_000`–`30_000`) to ride out bursts, or scale to
 4–8 CPU pods for S1-heavy load (ranking scales near-linearly with cores). On Graviton 3/4 the `BFMMLA`
-path is the default; `EG2_WEIGHTS=int8` is recommended.
+path is the default. `EG2_WEIGHTS=int8` is recommended for memory-constrained pods; it is lossy vs `bf16`,
+so confirm ranking parity on your own eval before adopting it.
+
+**Admission semantics.** A single wait budget (`s1_acquire_timeout_ms`) is shared across a call's S1
+stages: the plan stage only requests a permit when Gate-1 actually needs the encoder (well-formed,
+within-budget sub-query sets fast-path with zero passes), and `extract` plan never requests one. If the
+budget is exhausted the call sheds S1 ranking and falls back to RRF rather than waiting twice.
+`telemetry.s1_degraded_concurrency` means exactly "this call's ranking ran without S1 because admission
+could not be served in budget"; per-stage detail is in `s1_plan_admission_degraded` and the `s1_plan` /
+`s1_reduce` perf blocks. The semaphore is an overload/admission valve only — `s1_engine::sched` already
+bounds in-flight forward passes process-wide, so permits are held solely around compute, never across
+HTTP fan-out. Invalid `REFLEX_S1_WORKERS` / `REFLEX_S1_ACQUIRE_TIMEOUT_MS` values are rejected by the
+parse helpers and reported as warnings (falling back to defaults) rather than silently ignored.
 
 ---
 

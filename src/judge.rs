@@ -444,6 +444,31 @@ pub fn select_bounded_gate2_candidates(
 }
 
 /// Gate 1 preflight: fast-paths on-intent sub-queries within ceiling (`0 ms`), or filters/ranks via `NoulHead` + `ChoiceHead`.
+/// Normalizes a leading `site:.` operator to `site:` and trims, matching Gate-1 preflight cleaning.
+fn site_dot_clean(q: &str) -> String {
+    static SITE_DOT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = SITE_DOT_RE.get_or_init(|| Regex::new(r"(?i)\bsite:\.([a-z0-9.-]+)").unwrap());
+    re.replace_all(q, "site:$1").trim().to_string()
+}
+
+/// True when Gate-1 preflight fast-paths with **no S1 encoder work**: every normalized sub-query
+/// shares an intent token and the count is within `max_searches`. This is the exact condition used
+/// by [`preflight_sub_queries_with_s1`]; the runtime uses it to decide whether the plan stage needs
+/// an S1 admission permit at all (well-formed within-budget searches need none).
+pub fn gate1_fast_path(
+    intent: &str,
+    sub_queries: &[FanoutSubQueryInput],
+    max_searches: usize,
+) -> bool {
+    if sub_queries.is_empty() {
+        return true;
+    }
+    sub_queries.len() <= max_searches
+        && sub_queries
+            .iter()
+            .all(|s| shares_any_intent_token(intent, &site_dot_clean(&s.query)))
+}
+
 pub fn preflight_sub_queries_with_s1(
     engine: Option<&S1Engine>,
     intent: &str,
@@ -455,27 +480,18 @@ pub fn preflight_sub_queries_with_s1(
         return None;
     }
     let t0 = Instant::now();
-    static SITE_DOT_RE: OnceLock<Regex> = OnceLock::new();
-    let site_re = SITE_DOT_RE.get_or_init(|| Regex::new(r"(?i)\bsite:\.([a-z0-9.-]+)").unwrap());
 
     let prepared: Vec<(FanoutSubQueryInput, String)> = sub_queries
         .iter()
         .map(|sub| {
-            let clean = site_re
-                .replace_all(&sub.query, "site:$1")
-                .trim()
-                .to_string();
+            let clean = site_dot_clean(&sub.query);
             let mut cloned = sub.clone();
             cloned.query = clean.clone();
             (cloned, clean)
         })
         .collect();
 
-    if prepared.len() <= max_searches
-        && prepared
-            .iter()
-            .all(|(_, clean)| shares_any_intent_token(intent, clean))
-    {
+    if gate1_fast_path(intent, sub_queries, max_searches) {
         return Some(Gate1Outcome {
             accepted_sub_queries: prepared.into_iter().map(|(s, _)| s).collect(),
             pruned_count: 0,

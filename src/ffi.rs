@@ -267,13 +267,9 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
             let h = handle.context("extract_reduce requires a non-null ReflexSearchHandle")?;
             let req: ExtractReduceReq =
                 serde_json::from_slice(req_bytes).context("invalid extract_reduce request JSON")?;
-            let mut cache = h
-                .page_cache
-                .lock()
-                .map_err(|_| anyhow::anyhow!("page_cache lock poisoned"))?;
             Ok(serde_json::to_value(extract_reduce(
                 h.engine.as_deref(),
-                &mut cache,
+                &h.page_cache,
                 req.state,
                 &req.responses,
             ))?)

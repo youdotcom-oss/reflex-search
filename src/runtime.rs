@@ -9,7 +9,7 @@ use crate::page_cache::PublicPageLru;
 use crate::pipeline::{
     ExtractPlanOutcome, PlanContext, PruneTraceEvent, SearchPlanOutcome, ToolWireResponse,
     UpstreamExtractSlotResponse, UpstreamSearchBranchResponse, calibrate, extract_plan,
-    extract_reduce, search_plan, search_reduce,
+    extract_reduce, search_plan, search_plan_needs_s1, search_reduce,
 };
 use crate::s1_engine::S1Engine;
 use crate::s1_engine::{S1StageStats, reset_s1_stage_stats, take_s1_stage_stats};
@@ -51,6 +51,52 @@ fn env_truthy(name: &str) -> bool {
     std::env::var(name)
         .ok()
         .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+}
+
+/// Parses `REFLEX_S1_WORKERS` (must be `>= 1`). `Ok(default)` when unset; `Err` on an unparseable
+/// or zero value so callers can reject or loudly report rather than silently defaulting.
+pub fn parse_s1_workers(raw: Option<&str>) -> Result<usize, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(DEFAULT_S1_MAX_CONCURRENCY),
+        Some(s) => {
+            let n = s
+                .parse::<usize>()
+                .map_err(|_| format!("REFLEX_S1_WORKERS={s:?} is not a positive integer"))?;
+            if n == 0 {
+                Err("REFLEX_S1_WORKERS must be >= 1".to_string())
+            } else {
+                Ok(n)
+            }
+        }
+    }
+}
+
+/// Parses `REFLEX_S1_ACQUIRE_TIMEOUT_MS` (milliseconds; `0` means shed immediately). `Ok(default)`
+/// when unset; `Err` on an unparseable value.
+pub fn parse_s1_acquire_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(DEFAULT_S1_ACQUIRE_TIMEOUT_MS),
+        Some(s) => s.parse::<u64>().map_err(|_| {
+            format!("REFLEX_S1_ACQUIRE_TIMEOUT_MS={s:?} is not a non-negative integer")
+        }),
+    }
+}
+
+/// Warnings for invalid S1 admission env settings (empty when valid/unset). `from_env` logs these
+/// loudly; callers/tests can inspect them directly.
+pub fn s1_env_warnings() -> Vec<String> {
+    let mut w = Vec::new();
+    if let Err(e) = parse_s1_workers(std::env::var("REFLEX_S1_WORKERS").ok().as_deref()) {
+        w.push(e);
+    }
+    if let Err(e) = parse_s1_acquire_timeout_ms(
+        std::env::var("REFLEX_S1_ACQUIRE_TIMEOUT_MS")
+            .ok()
+            .as_deref(),
+    ) {
+        w.push(e);
+    }
+    w
 }
 
 /// Handle-level configuration for [`ReflexRuntime`].
@@ -102,13 +148,17 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     /// Builds [`RuntimeConfig`] from standard environment variables with public You.com defaults.
     pub fn from_env() -> Self {
-        let workers = env_nonempty("REFLEX_S1_WORKERS")
-            .and_then(|s| s.parse::<usize>().ok())
-            .filter(|&n| n >= 1)
+        for w in s1_env_warnings() {
+            eprintln!("[reflex-search] WARNING: {w}; using default");
+        }
+        let workers = parse_s1_workers(std::env::var("REFLEX_S1_WORKERS").ok().as_deref())
             .unwrap_or(DEFAULT_S1_MAX_CONCURRENCY);
-        let acquire_timeout_ms = env_nonempty("REFLEX_S1_ACQUIRE_TIMEOUT_MS")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(DEFAULT_S1_ACQUIRE_TIMEOUT_MS);
+        let acquire_timeout_ms = parse_s1_acquire_timeout_ms(
+            std::env::var("REFLEX_S1_ACQUIRE_TIMEOUT_MS")
+                .ok()
+                .as_deref(),
+        )
+        .unwrap_or(DEFAULT_S1_ACQUIRE_TIMEOUT_MS);
         Self {
             model_dir: env_nonempty("S1_ARTIFACT_DIR").map(PathBuf::from),
             disable_s1: env_truthy("REFLEX_DISABLE_S1"),
@@ -347,8 +397,13 @@ pub struct ExecuteTelemetry {
     pub extract_urls_used: usize,
     /// `true` when `context.max_branches == Some(0)` short-circuited execution.
     pub budget_exhausted: bool,
-    /// `true` when all `s1_max_concurrency` slots were busy and this call degraded cleanly to RRF.
+    /// `true` when this call's **ranking** (reduce) stage ran without S1 because of admission
+    /// (budget exceeded). Does not reflect plan-stage shedding or ZDR/no-engine (see `s1_plan_admission_degraded`).
     pub s1_degraded_concurrency: bool,
+    /// `true` when the search plan (Gate-1) stage shed its S1 permit due to admission budget.
+    /// Additive detail; `s1_degraded_concurrency` remains the ranking-only signal.
+    #[serde(default)]
+    pub s1_plan_admission_degraded: bool,
     /// Normalized citations emitted by this call.
     pub citations: Vec<CitationItem>,
     /// Structured Gate-1 / Gate-2 pruning trace events.
@@ -372,6 +427,26 @@ pub struct S1StagePerf {
     /// Forward-pass and token counts for the stage.
     #[serde(flatten)]
     pub stats: S1StageStats,
+}
+
+/// Outcome of an S1 compute-permit acquisition attempt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum S1Admit {
+    /// ZDR active or no engine: S1 intentionally off (no wait, not degraded).
+    NotRequired,
+    /// Permit acquired.
+    Admitted,
+    /// The call's admission budget elapsed; stage shed to RRF.
+    BudgetExceeded,
+    /// Semaphore closed (distinct from timeout).
+    Closed,
+}
+
+impl S1Admit {
+    /// True when the stage ran without S1 *because of admission* (budget exceeded or closed).
+    fn degraded(self) -> bool {
+        matches!(self, S1Admit::BudgetExceeded | S1Admit::Closed)
+    }
 }
 
 /// Unified black-box response returned by `search`, `extract`, `calibrate_tool`, and `execute`.
@@ -605,6 +680,28 @@ impl ReflexRuntime {
         self.s1_engine.as_ref()
     }
 
+    /// Currently free S1 compute permits. Observability/test hook for the admission invariant:
+    /// while upstream requests are in flight, all permits must be free (permits are held only
+    /// around encoder compute, never across the HTTP fan-out).
+    #[doc(hidden)]
+    pub fn s1_available_permits(&self) -> usize {
+        self.s1_semaphore.available_permits()
+    }
+
+    /// Synchronously drains up to `n` S1 permits (test hook to simulate saturation). Hold the
+    /// returned permits to force subsequent calls to wait/shed.
+    #[doc(hidden)]
+    pub fn test_drain_s1_permits(&self, n: usize) -> Vec<OwnedSemaphorePermit> {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            match self.s1_semaphore.clone().try_acquire_owned() {
+                Ok(p) => out.push(p),
+                Err(_) => break,
+            }
+        }
+        out
+    }
+
     /// Updates handle-level runtime defaults (`search_url`, `extract_url`, `default_api_key`, etc.) in place.
     pub fn configure(&self, patch: RuntimeDefaultsPatch) {
         let mut guard = self.defaults.write().expect("defaults write lock");
@@ -641,28 +738,32 @@ impl ReflexRuntime {
         self.defaults.read().expect("defaults read lock").clone()
     }
 
-    /// Acquires an S1 *compute* permit, waiting up to `s1_acquire_timeout_ms` before giving up.
+    /// Acquires an S1 *compute* permit against a **shared per-call deadline**, waiting only the
+    /// remaining budget. Returns `(permit, status)`:
+    /// - `NotRequired`: ZDR active or no engine — S1 intentionally off, no wait, not degraded.
+    /// - `Admitted`: permit held; release it right after the compute stage.
+    /// - `BudgetExceeded`: the call's admission budget elapsed — shed this stage (degraded).
+    /// - `Closed`: semaphore closed (distinct from a timeout; should not occur in normal operation).
     ///
-    /// Returns `(permit, degraded)`. `degraded` is `true` only when the bounded wait elapsed (or the
-    /// semaphore is closed), meaning the process is sustainedly overloaded for S1 work. The permit is
-    /// held ONLY around a plan or reduce compute stage — never across the upstream HTTP fan-out — so
-    /// permits reflect demand for CPU work, not network wait. Process-wide forward-pass count is already
-    /// bounded by `s1_engine::sched` (`max_in_flight()`); this semaphore is an admission/overload valve
-    /// that lets transient contention queue briefly instead of immediately degrading answer quality.
-    ///
-    /// When ZDR is active or no engine is loaded, returns `(None, false)` (S1 intentionally off, not degraded).
+    /// The permit is held ONLY around a compute stage that runs the encoder, never across the HTTP
+    /// fan-out. `s1_engine::sched` already bounds in-flight forward passes process-wide, so this
+    /// semaphore is an admission/overload valve, not the CPU guard.
     async fn acquire_s1_compute_permit(
         &self,
         effective_zdr: bool,
-    ) -> (Option<OwnedSemaphorePermit>, bool) {
+        deadline: Instant,
+    ) -> (Option<OwnedSemaphorePermit>, S1Admit) {
         if effective_zdr || self.s1_engine.is_none() {
-            return (None, false);
+            return (None, S1Admit::NotRequired);
         }
-        let sem = self.s1_semaphore.clone();
-        let wait = Duration::from_millis(self.s1_acquire_timeout_ms);
-        match tokio::time::timeout(wait, sem.acquire_owned()).await {
-            Ok(Ok(permit)) => (Some(permit), false),
-            _ => (None, true),
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return (None, S1Admit::BudgetExceeded);
+        }
+        match tokio::time::timeout(remaining, self.s1_semaphore.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => (Some(permit), S1Admit::Admitted),
+            Ok(Err(_)) => (None, S1Admit::Closed),
+            Err(_) => (None, S1Admit::BudgetExceeded),
         }
     }
 
@@ -818,17 +919,27 @@ impl ReflexRuntime {
             self.resolve_plan_context(&defaults, req.context.as_ref());
         let max_branches_cap = plan_ctx.max_branches;
 
-        // S1 admission is held only around compute stages (plan/reduce), never across the HTTP
-        // fan-out, with a bounded wait before degrading to RRF (see acquire_s1_compute_permit).
-        let (plan_permit, plan_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
-        let mut s1_degraded = plan_degraded;
+        // One admission budget per call, shared across stages; permits held only around encoder
+        // compute, never across the HTTP fan-out. The Gate-1 plan stage needs a permit only when it
+        // will actually run the encoder (well-formed within-budget searches fast-path, zero passes).
+        let admission_deadline = Instant::now() + Duration::from_millis(self.s1_acquire_timeout_ms);
+        let raw_args = req.args;
+        let needs_plan_s1 = !effective_zdr
+            && self.s1_engine.is_some()
+            && search_plan_needs_s1(raw_args.clone(), plan_ctx.clone());
+        let (plan_permit, plan_admit) = if needs_plan_s1 {
+            self.acquire_s1_compute_permit(effective_zdr, admission_deadline)
+                .await
+        } else {
+            (None, S1Admit::NotRequired)
+        };
+        let s1_plan_degraded = plan_admit.degraded();
         let eng_for_plan = if plan_permit.is_some() {
             self.s1_engine.clone()
         } else {
             None
         };
 
-        let raw_args = req.args;
         let plan_ctx_clone = plan_ctx.clone();
         let plan_perf_slot: Arc<Mutex<Option<S1StagePerf>>> = Arc::new(Mutex::new(None));
         let plan_perf_w = plan_perf_slot.clone();
@@ -857,12 +968,12 @@ impl ReflexRuntime {
                 let mut resp =
                     ExecuteResponse::simple_error("Error: Search budget exhausted.", None);
                 resp.telemetry.budget_exhausted = true;
-                resp.telemetry.s1_degraded_concurrency = s1_degraded;
+                resp.telemetry.s1_plan_admission_degraded = s1_plan_degraded;
                 return resp;
             }
             Ok(SearchPlanOutcome::Error { response }) => {
                 let mut telemetry = ExecuteTelemetry {
-                    s1_degraded_concurrency: s1_degraded,
+                    s1_plan_admission_degraded: s1_plan_degraded,
                     ..ExecuteTelemetry::default()
                 };
                 if debug_exchanges {
@@ -1020,8 +1131,10 @@ impl ReflexRuntime {
 
         let searches_used: usize = responses.iter().map(|r| r.calls_made).sum();
         let answered_searches = answered_counter.load(Ordering::Relaxed);
-        let (reduce_permit, reduce_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
-        s1_degraded = s1_degraded || reduce_degraded;
+        let (reduce_permit, reduce_admit) = self
+            .acquire_s1_compute_permit(effective_zdr, admission_deadline)
+            .await;
+        let s1_degraded = reduce_admit.degraded();
         let eng_for_reduce = if reduce_permit.is_some() {
             self.s1_engine.clone()
         } else {
@@ -1073,6 +1186,7 @@ impl ReflexRuntime {
             extract_urls_used: 0,
             budget_exhausted: false,
             s1_degraded_concurrency: s1_degraded,
+            s1_plan_admission_degraded: s1_plan_degraded,
             citations,
             prune_events: Vec::new(),
             exchanges,
@@ -1120,20 +1234,12 @@ impl ReflexRuntime {
         let (plan_ctx, effective_zdr, bypass_page_cache, debug_exchanges) =
             self.resolve_plan_context(&defaults, req.context.as_ref());
 
-        let (plan_permit, plan_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
-        let mut s1_degraded = plan_degraded;
-        let active_s1 = if plan_permit.is_some() {
-            self.s1_engine.clone()
-        } else {
-            None
-        };
-
+        let admission_deadline = Instant::now() + Duration::from_millis(self.s1_acquire_timeout_ms);
+        // extract_plan runs no S1 encoder (its only engine use is the adapter calibration lookup),
+        // so it takes no admission permit and never waits. The cache lock here covers cache reads
+        // only (quick); S1 scoring in extract_reduce runs without the lock held.
+        let active_s1 = self.s1_engine.clone();
         let raw_args = req.args;
-        let had_s1_plan = active_s1.is_some();
-        if had_s1_plan {
-            reset_s1_stage_stats();
-        }
-        let plan_t0 = Instant::now();
         let plan_out = if bypass_page_cache {
             let mut ephemeral = PublicPageLru::default();
             extract_plan(active_s1.as_deref(), &mut ephemeral, raw_args, plan_ctx)
@@ -1141,19 +1247,12 @@ impl ReflexRuntime {
             let mut cache = self.page_cache.lock().expect("page_cache lock");
             extract_plan(active_s1.as_deref(), &mut cache, raw_args, plan_ctx)
         };
-        let s1_plan_perf = had_s1_plan.then(|| S1StagePerf {
-            ms: plan_t0.elapsed().as_millis() as u64,
-            stats: take_s1_stage_stats(),
-        });
-        drop(plan_permit);
+        let s1_plan_perf: Option<S1StagePerf> = None;
 
         let state = match plan_out {
             ExtractPlanOutcome::Ready { state } => *state,
             ExtractPlanOutcome::Error { response } => {
-                let mut telemetry = ExecuteTelemetry {
-                    s1_degraded_concurrency: s1_degraded,
-                    ..ExecuteTelemetry::default()
-                };
+                let mut telemetry = ExecuteTelemetry::default();
                 if debug_exchanges {
                     telemetry.exchanges = Some(Vec::new());
                 }
@@ -1328,8 +1427,10 @@ impl ReflexRuntime {
             }
         }
 
-        let (reduce_permit, reduce_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
-        s1_degraded = s1_degraded || reduce_degraded;
+        let (reduce_permit, reduce_admit) = self
+            .acquire_s1_compute_permit(effective_zdr, admission_deadline)
+            .await;
+        let s1_degraded = reduce_admit.degraded();
         let eng_for_reduce = if reduce_permit.is_some() {
             self.s1_engine.clone()
         } else {
@@ -1345,11 +1446,10 @@ impl ReflexRuntime {
             }
             let t0 = Instant::now();
             let out = if bypass_page_cache {
-                let mut ephemeral = PublicPageLru::default();
-                extract_reduce(eng_for_reduce.as_deref(), &mut ephemeral, state, &responses)
+                let ephemeral = Mutex::new(PublicPageLru::default());
+                extract_reduce(eng_for_reduce.as_deref(), &ephemeral, state, &responses)
             } else {
-                let mut cache = cache_arc.lock().expect("page_cache lock");
-                extract_reduce(eng_for_reduce.as_deref(), &mut cache, state, &responses)
+                extract_reduce(eng_for_reduce.as_deref(), &cache_arc, state, &responses)
             };
             if had_s1 {
                 *reduce_perf_w.lock().expect("reduce perf lock") = Some(S1StagePerf {
@@ -1394,6 +1494,7 @@ impl ReflexRuntime {
             extract_urls_used,
             budget_exhausted: false,
             s1_degraded_concurrency: s1_degraded,
+            s1_plan_admission_degraded: false,
             citations,
             prune_events: Vec::new(),
             exchanges,

@@ -260,10 +260,10 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
 
 #[test]
 fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
-    let mut cache = PublicPageLru::default();
+    let cache = std::sync::Mutex::new(PublicPageLru::default());
     let plan1 = extract_plan(
         None,
-        &mut cache,
+        &mut cache.lock().unwrap(),
         json!({
             "round": 2,
             "requests": [
@@ -283,7 +283,7 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
 
     let res1 = extract_reduce(
         None,
-        &mut cache,
+        &cache,
         *state1,
         &[
             UpstreamExtractSlotResponse {
@@ -326,7 +326,7 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
     // Second call on immutable sec.gov URL hits in-RAM PublicPageLru with zero HTTP body needed!
     let plan2 = extract_plan(
         None,
-        &mut cache,
+        &mut cache.lock().unwrap(),
         json!({
             "round": 3,
             "requests": [
@@ -675,7 +675,7 @@ fn desugar_and_zero_centered_calibration_preserve_base_rate_and_recovery_hints()
     };
     let reduced = extract_reduce(
         Some(&eng),
-        &mut cache,
+        &std::sync::Mutex::new(cache),
         *state,
         &[UpstreamExtractSlotResponse {
             slot_idx: 0,

@@ -2,7 +2,7 @@
 //! shared across Rust `stdio` MCP, Bun HTTP MCP (`/mcp/reflex`), and Python `ydc_grounded_inference` (`web_auto`).
 
 use crate::adapter::{
-    AdapterPolicyWire, expected_fingerprint_for_artifact,
+    AdapterPolicyWire, VerifiedReflexAdapter, expected_fingerprint_for_artifact,
     fit_calibrated_adapter_from_cases_with_artifact, fit_joint_calibrated_adapter_with_artifact,
     resolve_adapter_active_kid, resolve_adapter_hmac_secret,
     resolve_base_adapter_prior_with_artifact, resolve_inbound_reflex_adapter_with_artifact,
@@ -36,6 +36,7 @@ use crate::usage::{build_you_usage_meta, merge_billed_usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
@@ -364,6 +365,173 @@ fn coerce_extract_args(raw_args: &mut Value) {
 }
 
 /// Pure Sans-I/O `you-search` Stage 1: input validation, Round-1 governance, hash dedupe, and Gate-1 S1 preflight.
+/// Shared round/difficulty/ceiling computation for `search_plan` and the `search_plan_needs_s1`
+/// admission predicate (kept in one place so the predicate cannot drift from the planner).
+fn search_round_and_ceiling(
+    parsed: &FanoutSearchInput,
+    ctx: &PlanContext,
+    adapter: Option<&VerifiedReflexAdapter>,
+    adapter_explicit: bool,
+) -> (u8, PerceivedDifficulty, &'static str, usize) {
+    let caller_difficulty = parsed.perceived_difficulty;
+    let inferred_prior_round = if parsed
+        .seen_query_hashes
+        .as_ref()
+        .is_some_and(|h| !h.is_empty())
+    {
+        Some(2u8)
+    } else {
+        None
+    };
+    let base_round = parsed.round.or(inferred_prior_round).unwrap_or(1);
+    let bypass_host_round = adapter_explicit
+        && adapter.is_some_and(|a| {
+            a.next_step_stop.is_none()
+                && a.policy.round2_hard_ceiling.is_none()
+                && a.policy.round3_max_extract_urls.is_none()
+                && a.policy.min_answer_round.is_none()
+                && a.policy.broad_taper_round.is_none()
+        });
+    let round = if bypass_host_round {
+        base_round.clamp(1, 15)
+    } else {
+        base_round.max(ctx.host_round.unwrap_or(1)).clamp(1, 15)
+    };
+    let (perceived_difficulty, difficulty_source) = if round == 1 {
+        (PerceivedDifficulty::Medium, "round1_default")
+    } else if let Some(cd) = caller_difficulty {
+        (cd, "caller")
+    } else {
+        (PerceivedDifficulty::Medium, "default")
+    };
+    let raw_ceiling = perceived_difficulty.max_subqueries();
+    let mut ceiling = if round >= 2
+        && perceived_difficulty == PerceivedDifficulty::Hard
+        && let Some(r2c) = adapter.and_then(|a| a.policy.round2_hard_ceiling)
+    {
+        raw_ceiling.min(r2c)
+    } else {
+        raw_ceiling
+    };
+    if let Some(mb) = ctx.max_branches {
+        ceiling = ceiling.min(mb.max(1));
+    }
+    (round, perceived_difficulty, difficulty_source, ceiling)
+}
+
+/// Whether `search_plan`'s Gate-1 preflight will run the S1 encoder for these args/context.
+///
+/// Pure (no encoder work): mirrors the planner's normalization + ceiling, then applies the Gate-1
+/// fast-path predicate. The runtime uses this to skip S1 admission entirely for well-formed,
+/// within-budget searches (which fast-path with zero forward passes). Returns `false` on parse
+/// error or when no valid sub-queries remain (the planner will error without S1).
+pub fn search_plan_needs_s1(mut raw_args: Value, mut ctx: PlanContext) -> bool {
+    if ctx.meta_adapter.is_none()
+        && let Some(ma) = raw_args
+            .get("__meta_adapter")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    {
+        ctx.meta_adapter = Some(ma.to_string());
+    }
+    if ctx.host_round.is_none()
+        && let Some(hr) = raw_args.get("__host_round").and_then(Value::as_u64)
+    {
+        ctx.host_round = Some((hr as u8).clamp(1, 15));
+    }
+    if let Some(obj) = raw_args.as_object_mut() {
+        obj.remove("__meta_adapter");
+        obj.remove("__host_round");
+    }
+    coerce_search_args(&mut raw_args);
+    let Ok(parsed) = serde_json::from_value::<FanoutSearchInput>(raw_args) else {
+        return false;
+    };
+    if parsed.intent.trim().chars().count() < 3
+        || parsed.sub_queries.is_empty()
+        || parsed.sub_queries.len() > 12
+        || ctx.max_branches == Some(0)
+    {
+        return false;
+    }
+    let secret = resolve_adapter_hmac_secret();
+    let active_kid = resolve_adapter_active_kid();
+    let resolved = resolve_inbound_reflex_adapter_with_artifact(
+        None,
+        ctx.caller_model.as_deref(),
+        ctx.adapter_token.as_deref(),
+        ctx.adapter_preset.as_deref(),
+        ctx.meta_adapter.as_deref(),
+        &secret,
+        &active_kid,
+    );
+    let (round, _, _, ceiling) =
+        search_round_and_ceiling(&parsed, &ctx, resolved.adapter.as_ref(), resolved.explicit);
+    let round_level_exclude = parsed
+        .exclude_domains
+        .as_ref()
+        .filter(|d| !d.is_empty())
+        .cloned();
+    let prior_hash_set: HashSet<String> = parsed
+        .seen_query_hashes
+        .unwrap_or_default()
+        .into_iter()
+        .take(128)
+        .collect();
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut valid_subs: Vec<FanoutSubQueryInput> = Vec::new();
+    let mut had_repeat = false;
+    for orig_sub in &parsed.sub_queries {
+        let has_inline_site = orig_sub.query.to_ascii_lowercase().contains("site:");
+        let mut merged_sub = orig_sub.clone();
+        if let Some(ref r_exc) = round_level_exclude
+            && !has_inline_site
+        {
+            let mut combined: Vec<String> = Vec::new();
+            for d in merged_sub
+                .exclude_domains
+                .iter()
+                .flatten()
+                .chain(r_exc.iter())
+            {
+                if !combined.contains(d) && combined.len() < 500 {
+                    combined.push(d.clone());
+                }
+            }
+            merged_sub.exclude_domains = Some(combined);
+        }
+        if let Ok(prep) = prepare_fanout_sub_query(&merged_sub, round) {
+            let key = format!(
+                "{}|{}|{}|{}",
+                prep.query.to_ascii_lowercase(),
+                prep.include_domains.unwrap_or_default().join(","),
+                merged_sub.freshness.as_deref().unwrap_or(""),
+                merged_sub.offset.unwrap_or(0)
+            );
+            if seen_keys.insert(key.clone()) {
+                if prior_hash_set.contains(&hash_normalized_query_key(&key)) {
+                    had_repeat = true;
+                } else {
+                    valid_subs.push(merged_sub);
+                }
+            }
+        }
+    }
+    if valid_subs.is_empty() {
+        if had_repeat {
+            // Planner re-runs the first repeat once; approximate with the first sub-query.
+            if let Some(first) = parsed.sub_queries.first() {
+                valid_subs.push(first.clone());
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    !crate::judge::gate1_fast_path(&parsed.intent, &valid_subs, ceiling)
+}
+
 pub fn search_plan(
     engine: Option<&S1Engine>,
     mut raw_args: Value,
@@ -428,52 +596,14 @@ pub fn search_plan(
     let active_adapter = resolved_adapter.adapter;
 
     let caller_difficulty = parsed.perceived_difficulty;
-    let inferred_prior_round = if parsed
-        .seen_query_hashes
-        .as_ref()
-        .is_some_and(|h| !h.is_empty())
-    {
-        Some(2u8)
-    } else {
-        None
-    };
-    let base_round = parsed.round.or(inferred_prior_round).unwrap_or(1);
-    let bypass_host_round = resolved_adapter.explicit
-        && active_adapter.as_ref().is_some_and(|a| {
-            a.next_step_stop.is_none()
-                && a.policy.round2_hard_ceiling.is_none()
-                && a.policy.round3_max_extract_urls.is_none()
-                && a.policy.min_answer_round.is_none()
-                && a.policy.broad_taper_round.is_none()
-        });
-    let round = if bypass_host_round {
-        base_round.clamp(1, 15)
-    } else {
-        base_round.max(ctx.host_round.unwrap_or(1)).clamp(1, 15)
-    };
+    let (round, perceived_difficulty, difficulty_source, ceiling) = search_round_and_ceiling(
+        &parsed,
+        &ctx,
+        active_adapter.as_ref(),
+        resolved_adapter.explicit,
+    );
     let turn = parsed.turn.unwrap_or(round).clamp(1, 50);
     let turns_remaining = parsed.turns_remaining.map(|tr| tr.min(50));
-    let (perceived_difficulty, difficulty_source) = if round == 1 {
-        (PerceivedDifficulty::Medium, "round1_default")
-    } else if let Some(cd) = caller_difficulty {
-        (cd, "caller")
-    } else {
-        (PerceivedDifficulty::Medium, "default")
-    };
-    let raw_ceiling = perceived_difficulty.max_subqueries();
-    let mut ceiling = if round >= 2
-        && perceived_difficulty == PerceivedDifficulty::Hard
-        && let Some(r2c) = active_adapter
-            .as_ref()
-            .and_then(|a| a.policy.round2_hard_ceiling)
-    {
-        raw_ceiling.min(r2c)
-    } else {
-        raw_ceiling
-    };
-    if let Some(mb) = ctx.max_branches {
-        ceiling = ceiling.min(mb.max(1));
-    }
 
     let round_level_exclude = parsed
         .exclude_domains
@@ -1601,7 +1731,7 @@ pub fn extract_plan(
 /// Pure Sans-I/O `you-extract` Stage 2: LRU population, BM25 windowing, `ScoreHead` scoring, and bare-root hints.
 pub fn extract_reduce(
     engine: Option<&S1Engine>,
-    page_cache: &mut PublicPageLru,
+    page_cache: &Mutex<PublicPageLru>,
     state: ExtractPlanState,
     responses: &[UpstreamExtractSlotResponse],
 ) -> ToolWireResponse {
@@ -1728,7 +1858,8 @@ pub fn extract_reduce(
 
         if extracted && slot.can_use_lru && !resp.upstream_zdr {
             let fmt_refs: Vec<&str> = slot.formats.iter().map(String::as_str).collect();
-            page_cache.put(
+            // Lock only around the cache write; S1 scoring below runs without the lock held.
+            page_cache.lock().expect("page_cache lock").put(
                 &resolved_url,
                 &fmt_refs,
                 resolved_title.clone(),

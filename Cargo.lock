@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "reflex-mcp-stdio"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "rmcp",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "youdotcom-reflex-search"
-version = "0.5.10"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
