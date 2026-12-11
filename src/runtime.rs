@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
 
-pub const DEFAULT_SEARCH_API_URL: &str = "https://api.you.com/v1/agents/search";
+pub const DEFAULT_SEARCH_API_URL: &str = "https://api.you.com/v1/search";
 pub const DEFAULT_EXTRACT_API_URL: &str = "https://api.you.com/v1/extract";
 pub const DEFAULT_CLIENT_INFO: &str =
     concat!("youdotcom-reflex-search/", env!("CARGO_PKG_VERSION"));
@@ -52,7 +52,7 @@ fn env_truthy(name: &str) -> bool {
 
 /// Handle-level configuration for [`ReflexRuntime`].
 ///
-/// Every field has a sensible public default (`https://api.you.com/v1/agents/search`,
+/// Every field has a sensible public default (`https://api.you.com/v1/search`,
 /// `https://api.you.com/v1/extract`, `YDC_API_KEY` from env), while internal gateways
 /// can configure VPC/NLB URLs once at startup or override per call.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +63,7 @@ pub struct RuntimeConfig {
     pub model_dir: Option<PathBuf>,
     /// When `true`, skips loading `S1Engine` and serves deterministic RRF + heuristics.
     pub disable_s1: bool,
-    /// Default upstream Search endpoint (`YDC_SEARCH_API_URL` or `https://api.you.com/v1/agents/search`).
+    /// Default upstream Search endpoint (`YDC_SEARCH_API_URL` or `https://api.you.com/v1/search`).
     pub search_url: String,
     /// Default upstream Extract endpoint (`YDC_EXTRACT_API_URL` or `https://api.you.com/v1/extract`).
     pub extract_url: String,

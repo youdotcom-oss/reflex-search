@@ -78,7 +78,7 @@ async fn spawn_mock_you_api() -> (String, Arc<AtomicUsize>) {
                 let body_slice = &buf[hend..(hend + content_len).min(buf.len())];
                 let req_json: Value = serde_json::from_slice(body_slice).unwrap_or(Value::Null);
 
-                let (resp_body, usage_header) = if first_line.contains("/v1/agents/search") {
+                let (resp_body, usage_header) = if first_line.contains("/v1/search") {
                     let q_str = req_json["query"].as_str().unwrap_or("");
                     if q_str.contains("dead-branch") {
                         let gw_to = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 7\r\nConnection: close\r\n\r\ntimeout";
@@ -203,7 +203,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     let keyless_srv = ReflexMcpServer::new(
         ReflexConfig {
             ydc_api_key: String::new(),
-            search_api_url: format!("{mock_base}/v1/agents/search"),
+            search_api_url: format!("{mock_base}/v1/search"),
             extract_api_url: format!("{mock_base}/v1/extract"),
             client_info: "test-suite/0.4.6".to_string(),
             ..Default::default()
@@ -257,7 +257,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     let authed_srv = ReflexMcpServer::new(
         ReflexConfig {
             ydc_api_key: "ydc-test-key".to_string(),
-            search_api_url: format!("{mock_base}/v1/agents/search"),
+            search_api_url: format!("{mock_base}/v1/search"),
             extract_api_url: format!("{mock_base}/v1/extract"),
             client_info: "test-suite/0.4.6".to_string(),
             ..Default::default()
@@ -644,10 +644,7 @@ async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
 
     let transport = TokioChildProcess::new(Command::new(bin_path).configure(|cmd| {
         cmd.env("YDC_API_KEY", "ydc-stdio-test-key")
-            .env(
-                "YDC_SEARCH_API_URL",
-                format!("{mock_base}/v1/agents/search"),
-            )
+            .env("YDC_SEARCH_API_URL", format!("{mock_base}/v1/search"))
             .env("YDC_EXTRACT_API_URL", format!("{mock_base}/v1/extract"))
             .env("RAYON_NUM_THREADS", "4");
         if let Some(ref dir) = art_opt {

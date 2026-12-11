@@ -52,7 +52,7 @@ impl Default for ReflexConfig {
     fn default() -> Self {
         Self {
             ydc_api_key: String::new(),
-            search_api_url: "https://api.you.com/v1/agents/search".to_string(),
+            search_api_url: "https://api.you.com/v1/search".to_string(),
             extract_api_url: "https://api.you.com/v1/extract".to_string(),
             client_info: concat!("reflex-mcp-stdio/", env!("CARGO_PKG_VERSION")).to_string(),
             zdr_bypass: false,
