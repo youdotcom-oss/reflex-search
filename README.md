@@ -157,22 +157,31 @@ Include [`include/reflex_search.h`](./include/reflex_search.h) from C/C++, Pytho
 ## S1 admission & CPU tuning
 
 System-1 (S1) compute is admitted by a permit held **only around the plan/reduce compute stages**, never
-across the upstream HTTP fan-out. A call waits up to `s1_acquire_timeout_ms` for a permit before falling
-back to deterministic RRF (flagged via `telemetry.s1_degraded_concurrency`). Process-wide forward passes
-are already bounded by the engine scheduler (`max_in_flight()` ≈ rayon threads), so the permit semaphore
-is an **overload valve**, not the CPU guard — transient contention queues briefly instead of degrading
-answer quality, and only sustained saturation (wait exceeded) degrades.
+across the upstream HTTP fan-out. A call has a single wait budget (`s1_acquire_timeout_ms`) that counts
+**only time spent waiting for a permit**, summed across its stages — network and compute time are never
+charged. A free permit is always taken immediately at zero cost, so a budget of `0` means "never wait",
+not "never use S1". Only when no permit is free and the wait budget is exhausted does the call fall back
+to deterministic RRF (flagged via `telemetry.s1_degraded_concurrency`). Process-wide forward passes are
+already bounded by the engine scheduler (`max_in_flight()` ≈ rayon threads), so the permit semaphore is
+an **overload valve**, not the CPU guard — transient contention queues briefly instead of degrading
+answer quality, and only sustained saturation (wait budget exhausted) degrades.
 
 | Env / config | Default | Effect |
 | :--- | :--- | :--- |
 | `REFLEX_S1_WORKERS` / `RuntimeConfig.s1_max_concurrency` | `4` | Concurrent S1 compute stages admitted before queueing. |
-| `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `10_000` | Bounded wait (ms) for a compute permit before RRF fallback. |
+| `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `10_000` | Wait budget (ms) for a compute permit, counting only permit-wait time summed across stages, before RRF fallback. `0` = never wait (a free permit is still used). |
 | `RAYON_NUM_THREADS` | auto (cgroup-aware) | Encoder thread pool; `max_in_flight()` derives from it. |
 | `EG2_WEIGHTS` | `bf16` | `int8` halves weight memory (~196 MB RSS). Quantization is **lossy** vs `bf16` (not bit-identical); ranking is stable in practice but validate on your holdout before switching. |
 
 Per-stage S1 timing and forward-pass/token counts are reported in `_meta["you/reflex"]["s1_stages"]`
 (`plan`/`reduce`, each with `ms`, `state_passes`, `prompt_passes`, `state_tokens`, `prompt_tokens`) and
 `_meta["you/reflex"]["s1_forward_passes"]`, plus `telemetry.s1_plan` / `telemetry.s1_reduce`.
+
+**Pass-count reality (correcting the v0.5.10 report):** a typical search pays ~27 forward passes
+(~13 state + ~14 prompt) on a cold engine. The fixed criterion prompts are pre-warmed at load and the
+per-engine prompt cache memoizes them, but the **candidate scoring prompts are dynamic** (per search
+result), so real traffic still pays ~27 passes/search in steady state — the warm-cache figure of ~14
+passes is *not* the steady-state cost. Only the state encodings and fixed criteria benefit from caching.
 
 **Small arm64 Linux pods (e.g. Graviton, 2 CPU / 6 GB):** S1 fits comfortably in memory (`int8` ≈ 196 MB
 RSS), but Gate-2 ranking is CPU-bound (~7–15 s/search on 2 cores). Set `REFLEX_S1_WORKERS=2` to match the
@@ -182,9 +191,18 @@ path is the default. `EG2_WEIGHTS=int8` is recommended for memory-constrained po
 so confirm ranking parity on your own eval before adopting it.
 
 **Admission semantics.** A single wait budget (`s1_acquire_timeout_ms`) is shared across a call's S1
-stages: the plan stage only requests a permit when Gate-1 actually needs the encoder (well-formed,
-within-budget sub-query sets fast-path with zero passes), and `extract` plan never requests one. If the
-budget is exhausted the call sheds S1 ranking and falls back to RRF rather than waiting twice.
+stages and counts only permit-wait time (never network/compute): the plan stage only requests a permit
+when Gate-1 actually needs the encoder (well-formed, within-budget sub-query sets fast-path with zero
+passes), and `extract` plan never requests one. A free permit is always taken immediately, even at zero
+budget; only when no permit is free and the budget is exhausted does the stage shed S1 and fall back to
+RRF (rather than waiting twice).
+
+**Calibration is independent of admission.** Adapter policy (ceilings/floors) is always resolved from the
+loaded artifact, whether or not a stage holds an encoder permit — so a shed call keeps the same per-model
+ceiling as an S1-on call. (Note: this changes shed-mode behaviour vs v0.5.9–v0.5.11, which dropped the
+artifact calibration when S1 was skipped and fell back to default ceilings; shed mode now matches S1-on
+policy. Only encoder use depends on admission.)
+
 `telemetry.s1_degraded_concurrency` means exactly "this call's ranking ran without S1 because admission
 could not be served in budget"; per-stage detail is in `s1_plan_admission_degraded` and the `s1_plan` /
 `s1_reduce` perf blocks. The semaphore is an overload/admission valve only — `s1_engine::sched` already

@@ -6,7 +6,8 @@ use reflex_search::{
     page_cache::PublicPageLru,
     pipeline::{
         ExtractPlanOutcome, PlanContext, SearchPlanOutcome, UpstreamExtractSlotResponse,
-        UpstreamSearchBranchResponse, extract_plan, extract_reduce, search_plan, search_reduce,
+        UpstreamSearchBranchResponse, extract_plan, extract_reduce_shared, search_plan,
+        search_reduce,
     },
     s1_engine::S1Engine,
     tool_specs::{ToolProjection, canonical_tool_contracts, project_tool_contracts},
@@ -281,7 +282,7 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
     assert!(state1.slots[1].primary_body.is_some());
     assert!(state1.slots[2].primary_body.is_some());
 
-    let res1 = extract_reduce(
+    let res1 = extract_reduce_shared(
         None,
         &cache,
         *state1,
@@ -673,7 +674,7 @@ fn desugar_and_zero_centered_calibration_preserve_base_rate_and_recovery_hints()
     ) else {
         panic!("expected Ready extract plan");
     };
-    let reduced = extract_reduce(
+    let reduced = extract_reduce_shared(
         Some(&eng),
         &std::sync::Mutex::new(cache),
         *state,

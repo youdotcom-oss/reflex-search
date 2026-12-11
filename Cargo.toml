@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "youdotcom-reflex-search"
-version = "0.5.11"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Drop-in Rust SDK and C-ABI black-box runtime for You.com Reflex Search, Extract, and Stateless System-1 Adapter Calibration"
@@ -23,6 +23,8 @@ path = "src/lib.rs"
 [features]
 default = ["runtime"]
 runtime = ["dep:reqwest", "dep:tokio"]
+# Test-only admission hooks (s1_available_permits / test_drain_s1_permits). Not for production use.
+test-hooks = []
 
 [dependencies]
 anyhow = "1.0"
@@ -42,6 +44,8 @@ url = "2.5"
 
 [dev-dependencies]
 tokio = { version = "1.43", features = ["full"] }
+# Enable test-only admission hooks for integration tests (not shipped in normal builds).
+youdotcom-reflex-search = { path = ".", features = ["test-hooks"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

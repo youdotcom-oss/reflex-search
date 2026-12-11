@@ -17,7 +17,7 @@ use crate::bm25::select_bm25_window_with_override;
 use crate::page_cache::PublicPageLru;
 use crate::pipeline::{
     ExtractPlanState, PlanContext, SearchPlanState, UpstreamExtractSlotResponse,
-    UpstreamSearchBranchResponse, calibrate, extract_plan, extract_reduce, search_plan,
+    UpstreamSearchBranchResponse, calibrate, extract_plan, extract_reduce_shared, search_plan,
     search_reduce,
 };
 #[cfg(feature = "runtime")]
@@ -267,7 +267,7 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
             let h = handle.context("extract_reduce requires a non-null ReflexSearchHandle")?;
             let req: ExtractReduceReq =
                 serde_json::from_slice(req_bytes).context("invalid extract_reduce request JSON")?;
-            Ok(serde_json::to_value(extract_reduce(
+            Ok(serde_json::to_value(extract_reduce_shared(
                 h.engine.as_deref(),
                 &h.page_cache,
                 req.state,

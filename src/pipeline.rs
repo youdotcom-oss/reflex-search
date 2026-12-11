@@ -36,7 +36,7 @@ use crate::usage::{build_you_usage_meta, merge_billed_usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
@@ -100,6 +100,11 @@ pub struct PlanContext {
     /// Optional host-tracked 1-based tool round used when the model omits `round`.
     #[serde(default)]
     pub host_round: Option<u8>,
+    /// Loaded artifact calibration supplied by the runtime **independent of S1 admission**, so
+    /// adapter policy (ceilings/floors) is identical whether or not a stage holds an encoder
+    /// permit. `#[serde(skip)]`: runtime-provided; Sans-I/O callers pass calibration via the engine.
+    #[serde(skip)]
+    pub artifact_cal: Option<Arc<Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -425,6 +430,19 @@ fn search_round_and_ceiling(
 /// fast-path predicate. The runtime uses this to skip S1 admission entirely for well-formed,
 /// within-budget searches (which fast-path with zero forward passes). Returns `false` on parse
 /// error or when no valid sub-queries remain (the planner will error without S1).
+/// Resolves the artifact calibration a stage must use, **independent of encoder admission**:
+/// the runtime-supplied `ctx.artifact_cal` (always the loaded artifact) takes precedence, falling
+/// back to the engine's calibration for Sans-I/O callers. Whether a stage holds an S1 permit must
+/// never change which calibration it sees — only encoder use depends on admission.
+fn artifact_calibration_for<'a>(
+    ctx_cal: Option<&'a Arc<Value>>,
+    engine: Option<&'a S1Engine>,
+) -> Option<&'a Value> {
+    ctx_cal
+        .map(|c| c.as_ref())
+        .or_else(|| engine.map(S1Engine::artifact_calibration))
+}
+
 pub fn search_plan_needs_s1(mut raw_args: Value, mut ctx: PlanContext) -> bool {
     if ctx.meta_adapter.is_none()
         && let Some(ma) = raw_args
@@ -457,7 +475,7 @@ pub fn search_plan_needs_s1(mut raw_args: Value, mut ctx: PlanContext) -> bool {
     let secret = resolve_adapter_hmac_secret();
     let active_kid = resolve_adapter_active_kid();
     let resolved = resolve_inbound_reflex_adapter_with_artifact(
-        None,
+        artifact_calibration_for(ctx.artifact_cal.as_ref(), None),
         ctx.caller_model.as_deref(),
         ctx.adapter_token.as_deref(),
         ctx.adapter_preset.as_deref(),
@@ -585,7 +603,7 @@ pub fn search_plan(
     let secret = resolve_adapter_hmac_secret();
     let active_kid = resolve_adapter_active_kid();
     let resolved_adapter = resolve_inbound_reflex_adapter_with_artifact(
-        engine.map(S1Engine::artifact_calibration),
+        artifact_calibration_for(ctx.artifact_cal.as_ref(), engine),
         ctx.caller_model.as_deref(),
         ctx.adapter_token.as_deref(),
         ctx.adapter_preset.as_deref(),
@@ -824,7 +842,7 @@ pub fn search_reduce(
     let secret = resolve_adapter_hmac_secret();
     let active_kid = resolve_adapter_active_kid();
     let resolved_adapter = resolve_inbound_reflex_adapter_with_artifact(
-        engine.map(S1Engine::artifact_calibration),
+        artifact_calibration_for(state.context.artifact_cal.as_ref(), engine),
         state.context.caller_model.as_deref(),
         state.context.adapter_token.as_deref(),
         state.context.adapter_preset.as_deref(),
@@ -1534,7 +1552,7 @@ pub fn extract_plan(
     let secret = resolve_adapter_hmac_secret();
     let active_kid = resolve_adapter_active_kid();
     let resolved_adapter = resolve_inbound_reflex_adapter_with_artifact(
-        engine.map(S1Engine::artifact_calibration),
+        artifact_calibration_for(ctx.artifact_cal.as_ref(), engine),
         ctx.caller_model.as_deref(),
         ctx.adapter_token.as_deref(),
         ctx.adapter_preset.as_deref(),
@@ -1729,16 +1747,47 @@ pub fn extract_plan(
 }
 
 /// Pure Sans-I/O `you-extract` Stage 2: LRU population, BM25 windowing, `ScoreHead` scoring, and bare-root hints.
+///
+/// Backward-compatible signature: the caller owns exclusive (`&mut`) cache access and is responsible
+/// for any locking around the call. For lock-free scoring under a shared cache (the runtime path),
+/// use [`extract_reduce_shared`], which holds the cache lock only around each write, never scoring.
 pub fn extract_reduce(
+    engine: Option<&S1Engine>,
+    page_cache: &mut PublicPageLru,
+    state: ExtractPlanState,
+    responses: &[UpstreamExtractSlotResponse],
+) -> ToolWireResponse {
+    extract_reduce_impl(engine, state, responses, |url, formats, title, md, html| {
+        page_cache.put(url, formats, title, md, html);
+    })
+}
+
+/// Like [`extract_reduce`] but takes a shared `&Mutex<PublicPageLru>`: S1 scoring runs **without**
+/// the cache lock held; the lock is taken only around each individual cache write.
+pub fn extract_reduce_shared(
     engine: Option<&S1Engine>,
     page_cache: &Mutex<PublicPageLru>,
     state: ExtractPlanState,
     responses: &[UpstreamExtractSlotResponse],
 ) -> ToolWireResponse {
+    extract_reduce_impl(engine, state, responses, |url, formats, title, md, html| {
+        page_cache
+            .lock()
+            .expect("page_cache lock")
+            .put(url, formats, title, md, html);
+    })
+}
+
+fn extract_reduce_impl(
+    engine: Option<&S1Engine>,
+    state: ExtractPlanState,
+    responses: &[UpstreamExtractSlotResponse],
+    mut write_cache: impl FnMut(&str, &[&str], String, String, Option<String>),
+) -> ToolWireResponse {
     let secret = resolve_adapter_hmac_secret();
     let active_kid = resolve_adapter_active_kid();
     let resolved_adapter = resolve_inbound_reflex_adapter_with_artifact(
-        engine.map(S1Engine::artifact_calibration),
+        artifact_calibration_for(state.context.artifact_cal.as_ref(), engine),
         state.context.caller_model.as_deref(),
         state.context.adapter_token.as_deref(),
         state.context.adapter_preset.as_deref(),
@@ -1858,8 +1907,8 @@ pub fn extract_reduce(
 
         if extracted && slot.can_use_lru && !resp.upstream_zdr {
             let fmt_refs: Vec<&str> = slot.formats.iter().map(String::as_str).collect();
-            // Lock only around the cache write; S1 scoring below runs without the lock held.
-            page_cache.lock().expect("page_cache lock").put(
+            // Cache write only; S1 scoring below runs without any cache lock held.
+            write_cache(
                 &resolved_url,
                 &fmt_refs,
                 resolved_title.clone(),
