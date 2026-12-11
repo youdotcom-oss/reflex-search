@@ -12,7 +12,8 @@ use reflex_search::{
     },
     pipeline::ToolWireResponse,
     runtime::{
-        DEFAULT_S1_MAX_CONCURRENCY, ExtractRequest, ReflexRuntime, RuntimeConfig, SearchRequest,
+        DEFAULT_S1_ACQUIRE_TIMEOUT_MS, DEFAULT_S1_MAX_CONCURRENCY, ExtractRequest, ReflexRuntime,
+        RuntimeConfig, SearchRequest,
     },
     s1_engine::S1Engine,
     tool_specs::{
@@ -224,6 +225,7 @@ impl ReflexMcpServer {
             default_adapter_preset: config.adapter_preset.clone(),
             default_zdr_bypass: config.zdr_bypass,
             s1_max_concurrency: DEFAULT_S1_MAX_CONCURRENCY,
+            s1_acquire_timeout_ms: DEFAULT_S1_ACQUIRE_TIMEOUT_MS,
         };
         let runtime = ReflexRuntime::with_engine(rt_cfg, s1_engine.clone())
             .expect("build ReflexRuntime for ReflexMcpServer");

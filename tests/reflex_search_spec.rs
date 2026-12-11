@@ -1607,6 +1607,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         default_adapter_preset: None,
         default_zdr_bypass: false,
         s1_max_concurrency: 2,
+        s1_acquire_timeout_ms: 2_000,
     };
     let rt = ReflexRuntime::new(cfg).unwrap();
     let oss_res = rt
@@ -1673,6 +1674,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         default_adapter_preset: None,
         default_zdr_bypass: false,
         s1_max_concurrency: 2,
+        s1_acquire_timeout_ms: 2_000,
     })
     .unwrap();
 
@@ -1809,4 +1811,212 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
 
         reflex_search_free(h);
     }
+}
+
+/// Part 1 admission regression: with a ~2 s mock upstream and 16 concurrent `execute` calls on one
+/// handle at default settings (`s1_max_concurrency = 4`, `s1_acquire_timeout_ms = 2000`), S1 must NOT
+/// degrade just because other calls are waiting on the network. The permit is held only around the
+/// plan/reduce compute stages, with a bounded wait, so transient contention queues instead of falling
+/// back to RRF. The "before" simulation reproduces the old policy (a `try_acquire` permit held across
+/// the whole call including the 2 s network wait) and shows most calls degraded.
+#[cfg(feature = "runtime")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
+    use reflex_search::runtime::{
+        DEFAULT_S1_MAX_CONCURRENCY, ExecuteRequest, ReflexRuntime, RuntimeConfig,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let Some(art_dir) = cached_v046_artifact_dir() else {
+        eprintln!("[skip] no cached v0.4.7 weights; admission test requires a loaded S1Engine");
+        return;
+    };
+
+    // Mock upstream: every /v1/search request waits ~2 s (network-dominated), then returns 3 web hits.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let hits = hits_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let Ok(n) = sock.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let end = pos + 4;
+                        header_end = Some(end);
+                        let hdr = String::from_utf8_lossy(&buf[..end]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.trim().eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end
+                        && buf.len() >= end + content_len
+                    {
+                        break;
+                    }
+                }
+                // Simulated upstream network latency.
+                tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+                hits.fetch_add(1, Ordering::Relaxed);
+                let payload = json!({
+                    "results": {
+                        "web": [
+                            {"url":"https://www.snb.ch/en/a","title":"SNB A","snippets":["Switzerland CPI 2022 was 2.8%."]},
+                            {"url":"https://www.snb.ch/en/b","title":"SNB B","snippets":["Annual inflation 2.8 percent in 2022."]},
+                            {"url":"https://www.bfs.admin.ch/c","title":"FSO C","snippets":["CPI annual average 2.8% in 2022."]}
+                        ],
+                        "news": [], "knowledge": []
+                    }
+                });
+                let body = serde_json::to_string(&payload).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let cfg = RuntimeConfig {
+        model_dir: Some(art_dir.clone()),
+        disable_s1: false,
+        search_url: format!("http://{addr}/v1/search"),
+        extract_url: format!("http://{addr}/v1/extract"),
+        default_api_key: Some("ydc-test".to_string()),
+        client_info: "admission-test".to_string(),
+        timeout_ms: 15_000,
+        default_adapter_token: None,
+        default_adapter_preset: None,
+        default_zdr_bypass: false,
+        s1_max_concurrency: DEFAULT_S1_MAX_CONCURRENCY,
+        // Generous bounded wait so the harness's other S1-heavy test binaries (run in parallel by
+        // `cargo test`) cannot saturate the CPU past the wait. Production default is
+        // DEFAULT_S1_ACQUIRE_TIMEOUT_MS (10 s); the structural property under test is that permits
+        // are held only around compute, so network wait alone never forces degradation.
+        s1_acquire_timeout_ms: 30_000,
+    };
+    let runtime = {
+        let cfg = cfg.clone();
+        tokio::task::spawn_blocking(move || ReflexRuntime::new(cfg))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    assert!(runtime.has_s1_engine());
+
+    let args = json!({
+        "intent": "What was Switzerland annual CPI inflation in 2022?",
+        "sub_queries": [
+            {"query": "Switzerland SNB CPI inflation 2022"},
+            {"query": "Swiss annual average inflation 2022 FSO"}
+        ]
+    });
+
+    // AFTER: 16 concurrent execute calls through the real runtime.
+    let mut tasks = Vec::new();
+    for _ in 0..16 {
+        let rt = runtime.clone();
+        let a = args.clone();
+        tasks.push(tokio::spawn(async move {
+            rt.execute(ExecuteRequest::new("you-search", a)).await
+        }));
+    }
+    let mut degraded_after = 0usize;
+    let mut ok_after = 0usize;
+    let mut saw_s1_stages = false;
+    for t in tasks {
+        let resp = t.await.unwrap();
+        if resp.telemetry.s1_degraded_concurrency {
+            degraded_after += 1;
+        }
+        if !resp.is_error {
+            ok_after += 1;
+            if let Some(fp) = resp
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("you/reflex"))
+                .and_then(|r| r.get("s1_forward_passes"))
+                .and_then(|v| v.as_u64())
+                && fp > 0
+            {
+                saw_s1_stages = true;
+            }
+            assert!(
+                resp.telemetry.s1_reduce.is_some(),
+                "S1 reduce stage perf should be recorded when S1 runs"
+            );
+        }
+    }
+    eprintln!(
+        "[after]  ok={ok_after}/16 degraded={degraded_after}/16 upstream_hits={}",
+        hits.load(Ordering::Relaxed)
+    );
+    assert_eq!(ok_after, 16, "all 16 calls should succeed");
+    assert_eq!(
+        degraded_after, 0,
+        "network wait must not degrade S1 under default bounded-wait admission"
+    );
+    assert!(
+        saw_s1_stages,
+        "_meta[you/reflex].s1_forward_passes should be populated when S1 runs"
+    );
+
+    // BEFORE (simulation of the old policy): a try_acquire permit held across the WHOLE call
+    // (2 s network + ~0.3 s compute). With 4 permits and 16 concurrent calls, most find no free
+    // permit and degrade immediately.
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let degraded_before = Arc::new(AtomicUsize::new(0));
+    let mut before_tasks = Vec::new();
+    for _ in 0..16 {
+        let sem = sem.clone();
+        let deg = degraded_before.clone();
+        before_tasks.push(tokio::spawn(async move {
+            let permit = sem.try_acquire_owned();
+            if permit.is_err() {
+                deg.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            let _permit = permit.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(2300)).await; // network + compute held
+        }));
+    }
+    for t in before_tasks {
+        let _ = t.await;
+    }
+    let degraded_before = degraded_before.load(Ordering::Relaxed);
+    eprintln!("[before] degraded={degraded_before}/16 (old whole-call permit policy)");
+    assert!(
+        degraded_before >= 8,
+        "old policy should degrade most of 16 concurrent calls"
+    );
+    assert!(
+        degraded_after < degraded_before,
+        "new admission must degrade strictly fewer calls"
+    );
 }

@@ -16,4 +16,5 @@ pub mod tensors;
 pub mod tokenizer;
 
 pub use model::StateEncoding;
+pub use model::{S1StageStats, reset_s1_stage_stats, take_s1_stage_stats};
 pub use s1::S1Engine;

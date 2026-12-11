@@ -154,6 +154,34 @@ Include [`include/reflex_search.h`](./include/reflex_search.h) from C/C++, Pytho
 
 ---
 
+## S1 admission & CPU tuning
+
+System-1 (S1) compute is admitted by a permit held **only around the plan/reduce compute stages**, never
+across the upstream HTTP fan-out. A call waits up to `s1_acquire_timeout_ms` for a permit before falling
+back to deterministic RRF (flagged via `telemetry.s1_degraded_concurrency`). Process-wide forward passes
+are already bounded by the engine scheduler (`max_in_flight()` ≈ rayon threads), so the permit semaphore
+is an **overload valve**, not the CPU guard — transient contention queues briefly instead of degrading
+answer quality, and only sustained saturation (wait exceeded) degrades.
+
+| Env / config | Default | Effect |
+| :--- | :--- | :--- |
+| `REFLEX_S1_WORKERS` / `RuntimeConfig.s1_max_concurrency` | `4` | Concurrent S1 compute stages admitted before queueing. |
+| `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `10_000` | Bounded wait (ms) for a compute permit before RRF fallback. |
+| `RAYON_NUM_THREADS` | auto (cgroup-aware) | Encoder thread pool; `max_in_flight()` derives from it. |
+| `EG2_WEIGHTS` | `bf16` | `int8` halves weight memory (~196 MB RSS) with identical results. |
+
+Per-stage S1 timing and forward-pass/token counts are reported in `_meta["you/reflex"]["s1_stages"]`
+(`plan`/`reduce`, each with `ms`, `state_passes`, `prompt_passes`, `state_tokens`, `prompt_tokens`) and
+`_meta["you/reflex"]["s1_forward_passes"]`, plus `telemetry.s1_plan` / `telemetry.s1_reduce`.
+
+**Small arm64 Linux pods (e.g. Graviton, 2 CPU / 6 GB):** S1 fits comfortably in memory (`int8` ≈ 196 MB
+RSS), but Gate-2 ranking is CPU-bound (~7–15 s/search on 2 cores). Set `REFLEX_S1_WORKERS=2` to match the
+core count and raise `REFLEX_S1_ACQUIRE_TIMEOUT_MS` (e.g. `20_000`–`30_000`) to ride out bursts, or scale to
+4–8 CPU pods for S1-heavy load (ranking scales near-linearly with cores). On Graviton 3/4 the `BFMMLA`
+path is the default; `EG2_WEIGHTS=int8` is recommended.
+
+---
+
 ## Running Tests
 
 ```bash

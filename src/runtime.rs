@@ -12,6 +12,7 @@ use crate::pipeline::{
     extract_reduce, search_plan, search_reduce,
 };
 use crate::s1_engine::S1Engine;
+use crate::s1_engine::{S1StageStats, reset_s1_stage_stats, take_s1_stage_stats};
 use crate::tool_specs::{YOU_CALIBRATE_TOOL_NAME, YOU_EXTRACT_TOOL_NAME, YOU_SEARCH_TOOL_NAME};
 use crate::usage::{merge_billed_usage, parse_billed_usage_header};
 use crate::weights::{
@@ -28,7 +29,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 pub const DEFAULT_SEARCH_API_URL: &str = "https://ydc-index.io/v1/search";
 pub const DEFAULT_EXTRACT_API_URL: &str = "https://ydc-index.io/v1/extract";
@@ -36,6 +37,8 @@ pub const DEFAULT_CLIENT_INFO: &str =
     concat!("youdotcom-reflex-search/", env!("CARGO_PKG_VERSION"));
 pub const DEFAULT_TIMEOUT_MS: u64 = 65_000;
 pub const DEFAULT_S1_MAX_CONCURRENCY: usize = 4;
+/// Default bounded wait (ms) for an S1 compute permit before falling back to RRF.
+pub const DEFAULT_S1_ACQUIRE_TIMEOUT_MS: u64 = 10_000;
 
 fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name)
@@ -84,6 +87,10 @@ pub struct RuntimeConfig {
     pub default_zdr_bypass: bool,
     /// Maximum concurrent System-1 CPU forward passes before non-blocking RRF fallback (`REFLEX_S1_WORKERS`, default `4`).
     pub s1_max_concurrency: usize,
+    /// Bounded wait in milliseconds for an S1 compute permit (plan/reduce stage) before falling back to RRF
+    /// (`REFLEX_S1_ACQUIRE_TIMEOUT_MS`, default `10_000`). The permit is held only around S1 compute, never
+    /// across the upstream HTTP fan-out, so this governs contention for CPU work rather than network wait.
+    pub s1_acquire_timeout_ms: u64,
 }
 
 impl Default for RuntimeConfig {
@@ -99,6 +106,9 @@ impl RuntimeConfig {
             .and_then(|s| s.parse::<usize>().ok())
             .filter(|&n| n >= 1)
             .unwrap_or(DEFAULT_S1_MAX_CONCURRENCY);
+        let acquire_timeout_ms = env_nonempty("REFLEX_S1_ACQUIRE_TIMEOUT_MS")
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(DEFAULT_S1_ACQUIRE_TIMEOUT_MS);
         Self {
             model_dir: env_nonempty("S1_ARTIFACT_DIR").map(PathBuf::from),
             disable_s1: env_truthy("REFLEX_DISABLE_S1"),
@@ -114,6 +124,7 @@ impl RuntimeConfig {
             default_adapter_preset: env_nonempty("REFLEX_ADAPTER_PRESET"),
             default_zdr_bypass: env_truthy("REFLEX_ZDR") || env_truthy("YDC_ZDR"),
             s1_max_concurrency: workers,
+            s1_acquire_timeout_ms: acquire_timeout_ms,
         }
     }
 }
@@ -345,6 +356,22 @@ pub struct ExecuteTelemetry {
     /// Header-stripped HTTP exchanges (present only when `context.debug_exchanges == true`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exchanges: Option<Vec<DebugHttpExchange>>,
+    /// Per-stage S1 compute timing + forward-pass accounting for the plan stage (present when S1 ran).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub s1_plan: Option<S1StagePerf>,
+    /// Per-stage S1 compute timing + forward-pass accounting for the reduce stage (present when S1 ran).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub s1_reduce: Option<S1StagePerf>,
+}
+
+/// Wall-clock compute time and forward-pass/token accounting for one S1 stage (plan or reduce).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct S1StagePerf {
+    /// Wall milliseconds spent in the stage's S1 compute (excludes permit wait and network).
+    pub ms: u64,
+    /// Forward-pass and token counts for the stage.
+    #[serde(flatten)]
+    pub stats: S1StageStats,
 }
 
 /// Unified black-box response returned by `search`, `extract`, `calibrate_tool`, and `execute`.
@@ -490,6 +517,7 @@ pub struct ReflexRuntime {
     defaults: Arc<RwLock<MutableDefaults>>,
     s1_engine: Option<Arc<S1Engine>>,
     s1_semaphore: Arc<Semaphore>,
+    s1_acquire_timeout_ms: u64,
     http_client: reqwest::Client,
     page_cache: Arc<Mutex<PublicPageLru>>,
 }
@@ -519,6 +547,7 @@ impl ReflexRuntime {
             defaults: Arc::new(RwLock::new(defaults)),
             s1_engine,
             s1_semaphore: sem,
+            s1_acquire_timeout_ms: config.s1_acquire_timeout_ms,
             http_client,
             page_cache: Arc::new(Mutex::new(PublicPageLru::default())),
         })
@@ -610,6 +639,31 @@ impl ReflexRuntime {
 
     fn snapshot_defaults(&self) -> MutableDefaults {
         self.defaults.read().expect("defaults read lock").clone()
+    }
+
+    /// Acquires an S1 *compute* permit, waiting up to `s1_acquire_timeout_ms` before giving up.
+    ///
+    /// Returns `(permit, degraded)`. `degraded` is `true` only when the bounded wait elapsed (or the
+    /// semaphore is closed), meaning the process is sustainedly overloaded for S1 work. The permit is
+    /// held ONLY around a plan or reduce compute stage — never across the upstream HTTP fan-out — so
+    /// permits reflect demand for CPU work, not network wait. Process-wide forward-pass count is already
+    /// bounded by `s1_engine::sched` (`max_in_flight()`); this semaphore is an admission/overload valve
+    /// that lets transient contention queue briefly instead of immediately degrading answer quality.
+    ///
+    /// When ZDR is active or no engine is loaded, returns `(None, false)` (S1 intentionally off, not degraded).
+    async fn acquire_s1_compute_permit(
+        &self,
+        effective_zdr: bool,
+    ) -> (Option<OwnedSemaphorePermit>, bool) {
+        if effective_zdr || self.s1_engine.is_none() {
+            return (None, false);
+        }
+        let sem = self.s1_semaphore.clone();
+        let wait = Duration::from_millis(self.s1_acquire_timeout_ms);
+        match tokio::time::timeout(wait, sem.acquire_owned()).await {
+            Ok(Ok(permit)) => (Some(permit), false),
+            _ => (None, true),
+        }
     }
 
     fn resolve_plan_context(
@@ -764,32 +818,38 @@ impl ReflexRuntime {
             self.resolve_plan_context(&defaults, req.context.as_ref());
         let max_branches_cap = plan_ctx.max_branches;
 
-        // Non-blocking S1 concurrency guard: never stall under load; degrade cleanly to RRF.
-        let mut s1_degraded = false;
-        let s1_permit = if effective_zdr || self.s1_engine.is_none() {
-            None
-        } else {
-            match self.s1_semaphore.clone().try_acquire_owned() {
-                Ok(p) => Some(p),
-                Err(_) => {
-                    s1_degraded = true;
-                    None
-                }
-            }
-        };
-        let active_s1 = if s1_permit.is_some() {
+        // S1 admission is held only around compute stages (plan/reduce), never across the HTTP
+        // fan-out, with a bounded wait before degrading to RRF (see acquire_s1_compute_permit).
+        let (plan_permit, plan_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
+        let mut s1_degraded = plan_degraded;
+        let eng_for_plan = if plan_permit.is_some() {
             self.s1_engine.clone()
         } else {
             None
         };
 
         let raw_args = req.args;
-        let eng_for_plan = active_s1.clone();
         let plan_ctx_clone = plan_ctx.clone();
+        let plan_perf_slot: Arc<Mutex<Option<S1StagePerf>>> = Arc::new(Mutex::new(None));
+        let plan_perf_w = plan_perf_slot.clone();
         let plan_out = tokio::task::spawn_blocking(move || {
-            search_plan(eng_for_plan.as_deref(), raw_args, plan_ctx_clone)
+            let had_s1 = eng_for_plan.is_some();
+            if had_s1 {
+                reset_s1_stage_stats();
+            }
+            let t0 = Instant::now();
+            let out = search_plan(eng_for_plan.as_deref(), raw_args, plan_ctx_clone);
+            if had_s1 {
+                *plan_perf_w.lock().expect("plan perf lock") = Some(S1StagePerf {
+                    ms: t0.elapsed().as_millis() as u64,
+                    stats: take_s1_stage_stats(),
+                });
+            }
+            drop(plan_permit);
+            out
         })
         .await;
+        let s1_plan_perf = plan_perf_slot.lock().expect("plan perf lock").take();
 
         let state = match plan_out {
             Ok(SearchPlanOutcome::Ready { state }) => *state,
@@ -960,15 +1020,35 @@ impl ReflexRuntime {
 
         let searches_used: usize = responses.iter().map(|r| r.calls_made).sum();
         let answered_searches = answered_counter.load(Ordering::Relaxed);
-        let eng_for_reduce = active_s1;
+        let (reduce_permit, reduce_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
+        s1_degraded = s1_degraded || reduce_degraded;
+        let eng_for_reduce = if reduce_permit.is_some() {
+            self.s1_engine.clone()
+        } else {
+            None
+        };
+        let reduce_perf_slot: Arc<Mutex<Option<S1StagePerf>>> = Arc::new(Mutex::new(None));
+        let reduce_perf_w = reduce_perf_slot.clone();
         let reduced = tokio::task::spawn_blocking(move || {
+            let had_s1 = eng_for_reduce.is_some();
+            if had_s1 {
+                reset_s1_stage_stats();
+            }
+            let t0 = Instant::now();
             let out = search_reduce(eng_for_reduce.as_deref(), state, &responses);
-            drop(s1_permit);
+            if had_s1 {
+                *reduce_perf_w.lock().expect("reduce perf lock") = Some(S1StagePerf {
+                    ms: t0.elapsed().as_millis() as u64,
+                    stats: take_s1_stage_stats(),
+                });
+            }
+            drop(reduce_permit);
             out
         })
         .await;
+        let s1_reduce_perf = reduce_perf_slot.lock().expect("reduce perf lock").take();
 
-        let wire = match reduced {
+        let mut wire = match reduced {
             Ok(w) => w,
             Err(e) => {
                 return ExecuteResponse::simple_error(
@@ -996,7 +1076,10 @@ impl ReflexRuntime {
             citations,
             prune_events: Vec::new(),
             exchanges,
+            s1_plan: s1_plan_perf.clone(),
+            s1_reduce: s1_reduce_perf.clone(),
         };
+        inject_s1_stages_meta(&mut wire.meta, &s1_plan_perf, &s1_reduce_perf);
         ExecuteResponse::from_wire(wire, telemetry, fatal_detail)
     }
 
@@ -1037,25 +1120,20 @@ impl ReflexRuntime {
         let (plan_ctx, effective_zdr, bypass_page_cache, debug_exchanges) =
             self.resolve_plan_context(&defaults, req.context.as_ref());
 
-        let mut s1_degraded = false;
-        let s1_permit = if effective_zdr || self.s1_engine.is_none() {
-            None
-        } else {
-            match self.s1_semaphore.clone().try_acquire_owned() {
-                Ok(p) => Some(p),
-                Err(_) => {
-                    s1_degraded = true;
-                    None
-                }
-            }
-        };
-        let active_s1 = if s1_permit.is_some() {
+        let (plan_permit, plan_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
+        let mut s1_degraded = plan_degraded;
+        let active_s1 = if plan_permit.is_some() {
             self.s1_engine.clone()
         } else {
             None
         };
 
         let raw_args = req.args;
+        let had_s1_plan = active_s1.is_some();
+        if had_s1_plan {
+            reset_s1_stage_stats();
+        }
+        let plan_t0 = Instant::now();
         let plan_out = if bypass_page_cache {
             let mut ephemeral = PublicPageLru::default();
             extract_plan(active_s1.as_deref(), &mut ephemeral, raw_args, plan_ctx)
@@ -1063,6 +1141,11 @@ impl ReflexRuntime {
             let mut cache = self.page_cache.lock().expect("page_cache lock");
             extract_plan(active_s1.as_deref(), &mut cache, raw_args, plan_ctx)
         };
+        let s1_plan_perf = had_s1_plan.then(|| S1StagePerf {
+            ms: plan_t0.elapsed().as_millis() as u64,
+            stats: take_s1_stage_stats(),
+        });
+        drop(plan_permit);
 
         let state = match plan_out {
             ExtractPlanOutcome::Ready { state } => *state,
@@ -1245,9 +1328,22 @@ impl ReflexRuntime {
             }
         }
 
-        let eng_for_reduce = active_s1;
+        let (reduce_permit, reduce_degraded) = self.acquire_s1_compute_permit(effective_zdr).await;
+        s1_degraded = s1_degraded || reduce_degraded;
+        let eng_for_reduce = if reduce_permit.is_some() {
+            self.s1_engine.clone()
+        } else {
+            None
+        };
         let cache_arc = self.page_cache.clone();
+        let reduce_perf_slot: Arc<Mutex<Option<S1StagePerf>>> = Arc::new(Mutex::new(None));
+        let reduce_perf_w = reduce_perf_slot.clone();
         let reduced = tokio::task::spawn_blocking(move || {
+            let had_s1 = eng_for_reduce.is_some();
+            if had_s1 {
+                reset_s1_stage_stats();
+            }
+            let t0 = Instant::now();
             let out = if bypass_page_cache {
                 let mut ephemeral = PublicPageLru::default();
                 extract_reduce(eng_for_reduce.as_deref(), &mut ephemeral, state, &responses)
@@ -1255,12 +1351,19 @@ impl ReflexRuntime {
                 let mut cache = cache_arc.lock().expect("page_cache lock");
                 extract_reduce(eng_for_reduce.as_deref(), &mut cache, state, &responses)
             };
-            drop(s1_permit);
+            if had_s1 {
+                *reduce_perf_w.lock().expect("reduce perf lock") = Some(S1StagePerf {
+                    ms: t0.elapsed().as_millis() as u64,
+                    stats: take_s1_stage_stats(),
+                });
+            }
+            drop(reduce_permit);
             out
         })
         .await;
+        let s1_reduce_perf = reduce_perf_slot.lock().expect("reduce perf lock").take();
 
-        let wire = match reduced {
+        let mut wire = match reduced {
             Ok(w) => w,
             Err(e) => {
                 return ExecuteResponse::simple_error(
@@ -1294,7 +1397,10 @@ impl ReflexRuntime {
             citations,
             prune_events: Vec::new(),
             exchanges,
+            s1_plan: s1_plan_perf.clone(),
+            s1_reduce: s1_reduce_perf.clone(),
         };
+        inject_s1_stages_meta(&mut wire.meta, &s1_plan_perf, &s1_reduce_perf);
         ExecuteResponse::from_wire(wire, telemetry, upstream_err)
     }
 
@@ -1696,6 +1802,43 @@ fn parse_error_body_fields(raw: &str) -> (Option<String>, Option<String>) {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
     (msg, up)
+}
+
+/// Injects per-stage S1 timing + forward-pass counts into `_meta["you/reflex"]["s1_stages"]`.
+fn inject_s1_stages_meta(
+    meta: &mut Option<Map<String, Value>>,
+    plan: &Option<S1StagePerf>,
+    reduce: &Option<S1StagePerf>,
+) {
+    if plan.is_none() && reduce.is_none() {
+        return;
+    }
+    let mut stages = Map::new();
+    if let Some(p) = plan {
+        stages.insert(
+            "plan".to_string(),
+            serde_json::to_value(p).unwrap_or(Value::Null),
+        );
+    }
+    if let Some(r) = reduce {
+        stages.insert(
+            "reduce".to_string(),
+            serde_json::to_value(r).unwrap_or(Value::Null),
+        );
+    }
+    let total_passes = plan.as_ref().map(|p| p.stats.total_passes()).unwrap_or(0)
+        + reduce.as_ref().map(|r| r.stats.total_passes()).unwrap_or(0);
+    let map = meta.get_or_insert_with(Map::new);
+    let reflex = map
+        .entry("you/reflex".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(obj) = reflex.as_object_mut() {
+        obj.insert("s1_stages".to_string(), Value::Object(stages));
+        obj.insert(
+            "s1_forward_passes".to_string(),
+            Value::from(total_passes as u64),
+        );
+    }
 }
 
 fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {

@@ -13,6 +13,75 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+/// Per-stage System-1 forward-pass accounting, accumulated on the calling thread.
+///
+/// `encode_states_batch` and `embed_prompt` record here on the thread that invoked them (the
+/// `spawn_blocking` worker running a plan or reduce stage), so a stage can `reset` before and
+/// `take` after to obtain its own pass/token counts even under concurrent load. Cached states and
+/// prompts skip the encoder, so they do not contribute passes — the counts reflect real CPU work.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct S1StageStats {
+    /// Transformer forward passes over state texts (LoRA enabled).
+    pub state_passes: usize,
+    /// Transformer forward passes over prompt/candidate strings (LoRA disabled).
+    pub prompt_passes: usize,
+    /// Total tokens across state forward passes.
+    pub state_tokens: usize,
+    /// Total tokens across prompt forward passes.
+    pub prompt_tokens: usize,
+    /// Longest state sequence (tokens) in the stage.
+    pub max_state_tokens: usize,
+    /// Longest prompt sequence (tokens) in the stage.
+    pub max_prompt_tokens: usize,
+}
+
+impl S1StageStats {
+    /// Total transformer forward passes in the stage.
+    pub fn total_passes(&self) -> usize {
+        self.state_passes + self.prompt_passes
+    }
+    fn record_state(&mut self, tokens: usize) {
+        self.state_passes += 1;
+        self.state_tokens += tokens;
+        self.max_state_tokens = self.max_state_tokens.max(tokens);
+    }
+    fn record_prompt(&mut self, tokens: usize) {
+        self.prompt_passes += 1;
+        self.prompt_tokens += tokens;
+        self.max_prompt_tokens = self.max_prompt_tokens.max(tokens);
+    }
+}
+
+thread_local! {
+    static S1_STAGE_STATS: std::cell::RefCell<S1StageStats> =
+        const { std::cell::RefCell::new(S1StageStats {
+            state_passes: 0,
+            prompt_passes: 0,
+            state_tokens: 0,
+            prompt_tokens: 0,
+            max_state_tokens: 0,
+            max_prompt_tokens: 0,
+        }) };
+}
+
+/// Resets the calling thread's S1 stage accumulator (call before a plan/reduce stage).
+pub fn reset_s1_stage_stats() {
+    S1_STAGE_STATS.with(|s| *s.borrow_mut() = S1StageStats::default());
+}
+
+/// Returns and resets the calling thread's accumulated S1 stage stats (call after a stage).
+pub fn take_s1_stage_stats() -> S1StageStats {
+    S1_STAGE_STATS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+}
+
+fn record_state_pass(tokens: usize) {
+    S1_STAGE_STATS.with(|s| s.borrow_mut().record_state(tokens));
+}
+
+fn record_prompt_pass(tokens: usize) {
+    S1_STAGE_STATS.with(|s| s.borrow_mut().record_prompt(tokens));
+}
+
 pub const MAX_TOKENS: usize = 1024;
 
 #[derive(Clone, Debug)]
@@ -374,6 +443,7 @@ impl Model {
             ids.truncate(511);
             ids.push(self.cfg.eos_token);
         }
+        record_prompt_pass(ids.len());
         self.forward(&ids).embedding
     }
 
@@ -391,6 +461,10 @@ impl Model {
                     .encode_with_prefix_mask(prefix.chars().count(), &full)
             })
             .collect();
+
+        for (ids, _) in &prepared {
+            record_state_pass(ids.len());
+        }
 
         if prepared.len() == 1 {
             let (ids, mask) = &prepared[0];
