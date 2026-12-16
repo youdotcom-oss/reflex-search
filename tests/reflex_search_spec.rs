@@ -1705,7 +1705,7 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
         s1_max_concurrency: DEFAULT_S1_MAX_CONCURRENCY,
         // Generous bounded wait so the harness's other S1-heavy test binaries (run in parallel by
         // `cargo test`) cannot saturate the CPU past the wait. Production default is
-        // DEFAULT_S1_ACQUIRE_TIMEOUT_MS (10 s); the structural property under test is that permits
+        // DEFAULT_S1_ACQUIRE_TIMEOUT_MS (120 s); the structural property under test is that permits
         // are held only around compute, so network wait alone never forces degradation.
         s1_acquire_timeout_ms: 30_000,
     };

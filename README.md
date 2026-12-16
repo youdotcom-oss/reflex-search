@@ -162,16 +162,12 @@ System-1 (S1) compute is admitted by a permit held **only around the plan/reduce
 across the upstream HTTP fan-out. A call has a single wait budget (`s1_acquire_timeout_ms`) that counts
 **only time spent waiting for a permit**, summed across its stages — network and compute time are never
 charged. A free permit is always taken immediately at zero cost, so a budget of `0` means "never wait",
-not "never use S1". Only when no permit is free and the wait budget is exhausted does the call fall back
-to deterministic RRF (flagged via `telemetry.s1_degraded_concurrency`). Process-wide forward passes are
-already bounded by the engine scheduler (`max_in_flight()` ≈ rayon threads), so the permit semaphore is
-an **overload valve**, not the CPU guard — transient contention queues briefly instead of degrading
-answer quality, and only sustained saturation (wait budget exhausted) degrades.
+not "never use S1". If admission times out or closes, the call returns an explicit error, not unranked evidence. Upstream calls already made are counted.
 
 | Env / config | Default | Effect |
 | :--- | :--- | :--- |
 | `REFLEX_S1_WORKERS` / `RuntimeConfig.s1_max_concurrency` | `4` | Concurrent S1 compute stages admitted before queueing. |
-| `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `10_000` | Wait budget (ms) for a compute permit, counting only permit-wait time summed across stages, before RRF fallback. `0` = never wait (a free permit is still used). |
+| `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `120_000` | Total queue budget in milliseconds. `0` = use a free permit or fail immediately. |
 | `RAYON_NUM_THREADS` | auto (cgroup-aware) | Encoder thread pool; `max_in_flight()` derives from it. |
 | `EG2_WEIGHTS` | `int8` | Required by D0. |
 
@@ -185,20 +181,12 @@ D0 search reduction uses at most three state passes, not one per candidate. Coun
 stages and counts only permit-wait time (never network/compute): the plan stage only requests a permit
 when Gate-1 actually needs the encoder (well-formed, within-budget sub-query sets fast-path with zero
 passes), and `extract` plan never requests one. A free permit is always taken immediately, even at zero
-budget; only when no permit is free and the budget is exhausted does the stage shed S1 and fall back to
-RRF (rather than waiting twice).
-
-**Calibration is independent of admission.** Adapter policy (ceilings/floors) is always resolved from the
-loaded artifact, whether or not a stage holds an encoder permit — so a shed call keeps the same per-model
-ceiling as an S1-on call. (Note: this changes shed-mode behaviour vs v0.5.9–v0.5.11, which dropped the
-artifact calibration when S1 was skipped and fell back to default ceilings; shed mode now matches S1-on
-policy. Only encoder use depends on admission.)
-
-`telemetry.s1_degraded_concurrency` means exactly "this call's ranking ran without S1 because admission
-could not be served in budget"; per-stage detail is in `s1_plan_admission_degraded` and the `s1_plan` /
-`s1_reduce` perf blocks. The semaphore is an overload/admission valve only — `s1_engine::sched` already
-bounds in-flight forward passes process-wide, so permits are held solely around compute, never across
-HTTP fan-out. Invalid `REFLEX_S1_WORKERS` / `REFLEX_S1_ACQUIRE_TIMEOUT_MS` values are rejected by the
+budget. On failure the SDK returns no structured evidence. `telemetry.s1_queue_ms` measures
+total queue time, distinct from inference and HTTP. The flags `s1_plan_admission_degraded` and
+`s1_degraded_concurrency` indicate planning and reduction admission errors respectively.
+Deliberate ZDR and explicit no-engine modes do not queue. Adapter resolution alone does not
+prove neural execution: check `used_s1` on the result as well.
+Invalid `REFLEX_S1_WORKERS` / `REFLEX_S1_ACQUIRE_TIMEOUT_MS` values are rejected by the
 parse helpers and reported as warnings (falling back to defaults) rather than silently ignored.
 
 ---

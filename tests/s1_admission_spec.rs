@@ -228,11 +228,8 @@ async fn permits_free_during_upstream_flight() {
     assert_eq!(degraded, 0, "network wait must not degrade ranking");
 }
 
-/// FINDING 3 / timeout path: when the budget is exceeded the call succeeds, ranks WITHOUT S1,
-/// sets the ranking flag, and returns within budget + compute. Fails if shed doesn't set the flag
-/// or if the call errors instead of degrading.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn budget_exceeded_sheds_ranking_without_s1() {
+async fn budget_exceeded_returns_error_not_unranked_evidence() {
     let Some(dir) = weights_dir() else { return };
     let mock = spawn_mock(false).await;
     let rt = runtime(&mock, dir, 2, 150).await;
@@ -245,27 +242,19 @@ async fn budget_exceeded_sheds_ranking_without_s1() {
         .execute(ExecuteRequest::new("you-search", search_args(2)))
         .await;
     let elapsed = t0.elapsed();
-    assert!(!r.is_error, "shed call must still succeed");
-    assert!(
-        r.telemetry.s1_degraded_concurrency,
-        "ranking ran without S1 -> flag set"
-    );
-    assert!(
-        r.telemetry.s1_reduce.is_none(),
-        "no S1 reduce perf when shed"
-    );
-    assert!(
-        r.structured_content.is_some(),
-        "RRF ranking still produces evidence"
-    );
+    assert!(r.is_error, "saturation must not return unranked evidence");
+    assert!(r.content[0].contains("D0 admission timeout"));
+    assert_eq!(r.telemetry.searches_used, 2);
+    assert_eq!(r.telemetry.answered_searches, 2);
+    assert!(r.telemetry.s1_reduce.is_none());
+    assert!(r.structured_content.is_none());
     assert!(
         elapsed < Duration::from_secs(5),
         "returns within budget+compute, got {elapsed:?}"
     );
 }
 
-/// Budget 0 means "never wait", NOT "never use S1": with a free permit S1 still ranks; with permits
-/// drained it sheds at once. Fails if zero budget refuses a free permit, or waits when drained.
+/// A zero budget takes a free slot or fails immediately.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn zero_budget_never_waits_but_takes_free_permit() {
     let Some(dir) = weights_dir() else { return };
@@ -286,7 +275,7 @@ async fn zero_budget_never_waits_but_takes_free_permit() {
         "S1 ranked with a free permit at zero budget"
     );
 
-    // Drained permits + zero budget: shed at once (never wait).
+    // Drained permits + zero budget: error immediately.
     let rt2 = runtime(&mock, dir, 2, 0).await;
     let _held = rt2.test_drain_s1_permits(2);
     assert_eq!(rt2.s1_available_permits(), 0);
@@ -294,11 +283,7 @@ async fn zero_budget_never_waits_but_takes_free_permit() {
     let r = rt2
         .execute(ExecuteRequest::new("you-search", search_args(2)))
         .await;
-    assert!(!r.is_error);
-    assert!(
-        r.telemetry.s1_degraded_concurrency,
-        "no free permit + zero budget -> shed"
-    );
+    assert!(r.is_error && r.structured_content.is_none());
     assert!(r.telemetry.s1_reduce.is_none());
     assert!(
         t0.elapsed() < Duration::from_secs(3),
@@ -350,12 +335,45 @@ async fn slow_upstream_free_permits_still_ranks_with_s1() {
     );
 }
 
-/// Wait budget is summed across plan+reduce and capped: with the single permit drained and a 300 ms
-/// budget, an over-ceiling search (plan needs the encoder) waits ~300 ms in plan then sheds; reduce
-/// gets NO fresh budget and sheds at once. Total wait ~300 ms, not 600 ms. Fails if each stage resets
-/// the budget to full.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wait_budget_shared_across_stages() {
+async fn four_busy_slots_queue_both_deepseek_siblings_past_ten_seconds() {
+    let Some(dir) = weights_dir() else { return };
+    let mock = spawn_mock(false).await;
+    let rt = runtime(&mock, dir, 4, parse_s1_acquire_timeout_ms(None).unwrap()).await;
+    let held = rt.test_drain_s1_permits(4);
+    let run = |tool, args| {
+        let mut req = ExecuteRequest::new(tool, args);
+        req.context = Some(reflex_search::runtime::ExecuteContext {
+            caller_model: Some("deepseek-v4.1-flash".into()),
+            ..Default::default()
+        });
+        rt.execute(req)
+    };
+    let release = async {
+        tokio::time::sleep(Duration::from_millis(10_500)).await;
+        drop(held);
+    };
+    let (search, extract, ()) = tokio::join!(
+        run("you-search", search_args(2)),
+        run("you-extract", extract_args()),
+        release
+    );
+    for r in [search, extract] {
+        assert!(!r.is_error);
+        assert!(r.telemetry.s1_queue_ms > 0);
+        assert_eq!(r.meta.unwrap()["you/reflex"]["used_s1"], true);
+        assert_eq!(
+            r.structured_content.unwrap()["adapter_applied"],
+            "deepseek-v4.1-flash"
+        );
+        assert!(!r.telemetry.s1_degraded_concurrency);
+    }
+    assert_eq!(rt.s1_available_permits(), 4);
+}
+
+/// A timed-out plan must not dispatch unpruned queries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn plan_timeout_stops_before_http() {
     let Some(dir) = weights_dir() else { return };
     let mock = spawn_mock(false).await;
     let rt = runtime(&mock, dir, 1, 300).await;
@@ -363,20 +381,13 @@ async fn wait_budget_shared_across_stages() {
     assert_eq!(rt.s1_available_permits(), 0);
 
     let t0 = Instant::now();
-    // 8 sub-queries round 1 > ceiling 4 -> plan needs the encoder -> waits then sheds.
+    // Over-ceiling Gate 1 needs a permit before dispatch.
     let r = rt
         .execute(ExecuteRequest::new("you-search", search_args(8)))
         .await;
     let elapsed = t0.elapsed();
-    assert!(!r.is_error);
-    assert!(
-        r.telemetry.s1_plan_admission_degraded,
-        "plan waited then shed"
-    );
-    assert!(
-        r.telemetry.s1_degraded_concurrency,
-        "reduce shed with no remaining budget"
-    );
+    assert!(r.is_error && r.telemetry.s1_plan_admission_degraded);
+    assert_eq!(mock.in_flight.load(Ordering::SeqCst), 0);
     assert!(r.telemetry.s1_reduce.is_none());
     assert!(
         elapsed >= Duration::from_millis(280),
@@ -388,10 +399,7 @@ async fn wait_budget_shared_across_stages() {
     );
 }
 
-/// REGRESSION 2: a policy-bearing model keeps the artifact ceiling through runtime.execute whether
-/// the stages hold a permit (S1 on) or shed. qwen3.8-flash / muse-wonder-1.0 / ergo-1.0 round-2 hard
-/// cap at 7 (artifact), deepseek-v4.1-flash (no policy) keeps all 8. Fails if calibration is dropped
-/// when admission is skipped/shed (the v0.5.11 bug: shed mode fell back to the default ceiling).
+/// Caller ceilings apply before reduction, including when reduction times out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn policy_model_keeps_artifact_ceiling_through_runtime() {
     use reflex_search::runtime::ExecuteContext;
@@ -418,7 +426,7 @@ async fn policy_model_keeps_artifact_ceiling_through_runtime() {
             "{model}: artifact ceiling with S1 on"
         );
 
-        // Shed (drained permits, zero budget): calibration must survive admission shedding.
+        // Timeout preserves accounting but never manufactures evidence.
         let rt2 = runtime(&mock, dir.clone(), 2, 0).await;
         let _held = rt2.test_drain_s1_permits(2);
         let mut req2 = ExecuteRequest::new("you-search", search_args_round2_hard(8));
@@ -427,14 +435,10 @@ async fn policy_model_keeps_artifact_ceiling_through_runtime() {
             ..Default::default()
         });
         let r2 = rt2.execute(req2).await;
-        assert!(!r2.is_error, "{model} shed");
-        assert!(
-            r2.telemetry.s1_degraded_concurrency,
-            "{model}: reduce shed under drained permits"
-        );
+        assert!(r2.is_error && r2.structured_content.is_none(), "{model}");
         assert_eq!(
             r2.telemetry.searches_used, expected,
-            "{model}: ceiling must not depend on admission (shed mode)"
+            "{model}: ceiling must not depend on admission"
         );
     }
 }
@@ -486,8 +490,7 @@ async fn zdr_and_no_engine_no_wait_no_flag() {
     );
 }
 
-/// FINDING 2 / change A: extract plan takes NO permit. With all permits drained and zero budget,
-/// extract still plans + fetches + returns (reduce sheds). Fails if extract plan waits for a permit.
+/// Only extract reduction waits; preserve the page charge on timeout.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn extract_plan_takes_no_permit() {
     let Some(dir) = weights_dir() else { return };
@@ -500,23 +503,9 @@ async fn extract_plan_takes_no_permit() {
     let r = rt
         .execute(ExecuteRequest::new("you-extract", extract_args()))
         .await;
-    assert!(
-        !r.is_error,
-        "extract must succeed even with zero permits (plan needs none)"
-    );
-    assert!(
-        r.telemetry.s1_degraded_concurrency,
-        "reduce shed under zero budget"
-    );
-    assert!(
-        r.telemetry.s1_plan.is_none(),
-        "extract plan records no S1 work"
-    );
-    let docs = r.structured_content.unwrap()["results"]
-        .as_array()
-        .unwrap()
-        .len();
-    assert_eq!(docs, 1);
+    assert!(r.is_error && r.structured_content.is_none());
+    assert_eq!(r.telemetry.extract_urls_used, 1);
+    assert!(r.telemetry.s1_plan.is_none());
     assert!(
         t0.elapsed() < Duration::from_secs(3),
         "extract plan must not wait for a permit"
@@ -742,9 +731,7 @@ fn search_plan_needs_s1_matches_actual_encoder_usage() {
     }
 }
 
-/// CHANGE A (runtime): a well-formed within-budget search plan skips admission entirely. With all
-/// permits drained and zero budget, the plan still fast-paths (no shed), while reduce sheds.
-/// Fails if the plan stage acquires a permit unconditionally (needs_plan_s1 stubbed true).
+/// In-budget plans still dispatch before requesting a reduce permit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn well_formed_search_plan_skips_admission() {
     let Some(dir) = weights_dir() else { return };
@@ -755,15 +742,9 @@ async fn well_formed_search_plan_skips_admission() {
     let r = rt
         .execute(ExecuteRequest::new("you-search", search_args(2)))
         .await;
-    assert!(!r.is_error);
-    assert!(
-        !r.telemetry.s1_plan_admission_degraded,
-        "well-formed plan must not request/shed an admission permit"
-    );
-    assert!(
-        r.telemetry.s1_degraded_concurrency,
-        "reduce still sheds under zero budget"
-    );
+    assert!(r.is_error && r.structured_content.is_none());
+    assert!(!r.telemetry.s1_plan_admission_degraded);
+    assert_eq!(r.telemetry.searches_used, 2);
 }
 
 /// CHANGE E: invalid env values are rejected by the parse helpers (and surfaced via warnings).
