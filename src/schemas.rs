@@ -194,6 +194,7 @@ impl NextStepHint {
 pub enum UnifiedEvidenceItem {
     /// Ranked web highlight evidence item.
     WebHighlight {
+        /// Stable URL identity for matching this hit to a later extraction, not a citation number.
         source_id: String,
         /// Canonical public URL of the web or news result.
         url: String,
@@ -404,6 +405,7 @@ pub struct ExtractRecoveryHint {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutExtractedDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Stable URL identity of the extracted source; absent on failure.
     pub source_id: Option<String>,
     /// Resolved canonical URL of the extracted page or PDF.
     pub url: String,

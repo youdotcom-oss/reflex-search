@@ -23,7 +23,7 @@ Every consumer uses the **same progressive-disclosure runtime**:
 
 The SDK verifies all ten files before loading. Earlier or mixed checkpoints are rejected. D0 uses INT8 weights, a second LoRA and block-isolated attention over a consolidated search state (at most 4,096 tokens). Extraction selects compact H evidence with native BM25 fallback and reconsiders cached pages when the objective changes.
 
-Keep one `Harness` per conversation. Prepare each RPC once, reuse its parameters on retries, stage results by dispatch index and commit after all siblings complete. The host advances the search wave once per assistant turn, not once per RPC.
+Keep one `Harness` per conversation. Prepare each RPC once, reuse its parameters on retries, stage results by dispatch index and commit after all siblings complete. The host advances the search wave once per assistant turn, not once per RPC. Execution rounds can exceed 15; only D0 policy progress saturates at 15. The stateless MCP server uses caller progress or `you/host_round` metadata, not a shared counter. Web hits and successful extractions include a stable URL `source_id`. Hosts may pass `[item_index, citation_number]` bindings from telemetry and their request registry to the harness `render` operation; this never changes standalone MCP numbering or stores session state.
 
 Set `ExecuteContext.caller_model` to select one of the [13 caller defaults](skills/you-calibrate/references/adapter-presets.md). These are retrospective discovery choices, not independently confirmed gains. Unknown callers and explicit identity use unpersonalized D0.
 
