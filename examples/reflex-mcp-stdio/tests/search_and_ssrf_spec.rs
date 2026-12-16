@@ -103,6 +103,7 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_h
     ];
     let evidence = vec![
         UnifiedEvidenceItem::WebHighlight {
+            source_id: String::new(),
             url: "https://wireless2.fcc.gov/license/814907".to_string(),
             domain: "wireless2.fcc.gov".to_string(),
             title: "W6XY License".to_string(),
@@ -114,6 +115,7 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_h
             worth_reading_prob: None,
         },
         UnifiedEvidenceItem::WebHighlight {
+            source_id: String::new(),
             url: "https://wireless2.fcc.gov/license/814907/history".to_string(),
             domain: "wireless2.fcc.gov".to_string(),
             title: "W6XY History".to_string(),
@@ -125,6 +127,7 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_h
             worth_reading_prob: None,
         },
         UnifiedEvidenceItem::WebHighlight {
+            source_id: String::new(),
             url: "https://en.wikipedia.org/wiki/Swiss_National_Bank".to_string(),
             domain: "en.wikipedia.org".to_string(),
             title: "Swiss National Bank".to_string(),
@@ -136,6 +139,7 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_h
             worth_reading_prob: None,
         },
         UnifiedEvidenceItem::WebHighlight {
+            source_id: String::new(),
             url: "https://www.snb.ch/en/cpi-2022".to_string(),
             domain: "snb.ch".to_string(),
             title: "SNB Annual Report".to_string(),
@@ -147,6 +151,7 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_h
             worth_reading_prob: None,
         },
         UnifiedEvidenceItem::WebHighlight {
+            source_id: String::new(),
             url: "https://www.snb.ch/en/cpi-table-2022".to_string(),
             domain: "snb.ch".to_string(),
             title: "SNB Monthly CPI Table".to_string(),

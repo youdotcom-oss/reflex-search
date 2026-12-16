@@ -54,6 +54,30 @@ fn history_is_only_visible_after_commit_in_dispatch_order() {
         json!(["a"])
     );
 }
+#[test]
+fn late_waves_survive_serialization_and_share_progress() {
+    let mut state = json!({});
+    for turn in 1..=30 {
+        for requested in [turn, 1] {
+            let out = call(
+                json!({"op":"prepare","state":state,"turn":turn,"name":"you-search","arguments":{"round":requested}}),
+            );
+            assert_eq!(out["params"]["arguments"]["round"], turn);
+            assert_eq!(out["params"]["_meta"]["you/host_round"], turn);
+            state = out["state"].clone();
+        }
+    }
+}
+#[test]
+fn render_uses_registered_item_indices_not_array_positions() {
+    let out = call(
+        json!({"state":{},"op":"render","response":{"results":[{"extracted":false},{"extracted":true,"markdown":"text"}]},"citations":[[1,7]]}),
+    );
+    let docs = &out["params"]["results"];
+    assert_eq!(docs[1]["citation"], "[[7]]");
+    assert!(docs[0].get("citation").is_none());
+    assert_eq!(docs[1]["markdown"], "text");
+}
 fn call(request: Value) -> Value {
     let bytes = serde_json::to_vec(&request).unwrap();
     let mut len = 0;

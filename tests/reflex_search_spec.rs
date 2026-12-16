@@ -1491,7 +1491,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
             context: Some(ExecuteContext {
                 caller_model: None,
                 max_branches: Some(2),
-                host_round: Some(2),
+                host_round: Some(18),
                 bypass_page_cache: true,
                 debug_exchanges: true,
                 ..ExecuteContext::default()
@@ -1502,7 +1502,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
     assert_eq!(gw_search.telemetry.searches_used, 2);
     assert_eq!(
         gw_search.structured_content.as_ref().unwrap()["round"],
-        json!(2)
+        json!(18)
     );
     let ex_list = gw_search.telemetry.exchanges.as_ref().unwrap();
     assert_eq!(ex_list.len(), 2);
@@ -1515,7 +1515,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         .execute(ExecuteRequest {
             tool: "you-extract".to_string(),
             args: json!({
-                "round": 2,
+                "round": 19,
                 "seen_extract_urls": ["snb.ch/en/publications/annual-report-2022"],
                 "requests": [{
                     "url": "https://www.snb.ch/en/publications/annual-report-2022",
@@ -1542,6 +1542,20 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         })
         .await;
     assert!(!gw_extract.is_error);
+    assert_eq!(gw_extract.structured_content.as_ref().unwrap()["round"], 19);
+    let hit = gw_search.structured_content.as_ref().unwrap()["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["url"].is_string())
+        .unwrap();
+    let doc = &gw_extract.structured_content.as_ref().unwrap()["results"][0];
+    assert!(
+        hit["source_id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("src_"))
+    );
+    assert_eq!(hit["source_id"], doc["source_id"]);
     assert_eq!(
         gw_extract.structured_content.as_ref().unwrap()["adapter_applied"],
         json!("qwen3.8-flash")

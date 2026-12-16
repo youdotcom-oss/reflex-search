@@ -45,6 +45,20 @@ pub fn hash_normalized_query_key(key: &str) -> String {
     hex
 }
 
+pub(crate) fn source_id(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    // Preserve case-sensitive paths and queries; retrieval deduplication is more aggressive.
+    let mut url = Url::parse(raw.trim()).ok();
+    if let Some(u) = &mut url {
+        u.set_fragment(None);
+    }
+    let digest = Sha256::digest(url.as_ref().map_or(raw.trim(), Url::as_str).as_bytes());
+    format!(
+        "src_{:032x}",
+        u128::from_be_bytes(digest[..16].try_into().unwrap())
+    )
+}
+
 pub fn domain_of_url(raw: &str) -> String {
     if let Ok(u) = Url::parse(raw.trim())
         && let Some(h) = u.host_str()

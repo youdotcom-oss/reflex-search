@@ -81,11 +81,13 @@ impl Harness {
                     x => x.as_u64().unwrap_or(0),
                 };
                 ensure!(
-                    turn > 0 && turn >= self.last_turn && (1..=15).contains(&requested),
+                    turn > 0
+                        && turn >= self.last_turn
+                        && (1..=u64::from(u8::MAX)).contains(&requested),
                     "Invalid search round"
                 );
                 if turn != self.last_turn {
-                    self.wave = self.wave.saturating_add(1).min(15);
+                    self.wave = self.wave.saturating_add(1);
                     self.last_turn = turn;
                 }
                 args["round"] = json!(requested.max(self.wave as u64));
@@ -118,6 +120,26 @@ pub(crate) fn dispatch(mut request: Value) -> Result<Value> {
             request["name"].as_str().unwrap_or_default(),
             args,
         ),
+        Some("render") => {
+            let mut response = request["response"].take();
+            let search = response.get("evidence").is_some();
+            let field = if search { "evidence" } else { "results" };
+            let citations: Vec<(usize, u64)> = serde_json::from_value(request["citations"].take())?;
+            for (i, n) in citations {
+                let Some(item) = response.get_mut(field).and_then(|items| items.get_mut(i)) else {
+                    bail!("Missing citation target")
+                };
+                ensure!(
+                    n > 0
+                        && item.is_object()
+                        && item.get("citation").is_none()
+                        && (search || item["extracted"] == true),
+                    "Invalid citation binding"
+                );
+                item["citation"] = json!(format!("[[{n}]]"));
+            }
+            Ok(response)
+        }
         Some("stage") => {
             state.stage(
                 serde_json::from_value(request["index"].clone())?,

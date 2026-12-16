@@ -1243,6 +1243,7 @@ pub fn rank_and_route_with_s1_with_progress(
                 TaggedKind::Web(h) => {
                     let rel_rounded = round3(rel.clamp(0.0, 1.0));
                     let item = UnifiedEvidenceItem::WebHighlight {
+                        source_id: crate::search::source_id(&h.url),
                         domain: domain_of_url(&h.url),
                         url: h.url,
                         title: h.title,
@@ -1698,7 +1699,7 @@ pub fn rank_and_route_with_s1_with_progress(
                 let reason = if eff_round >= 3 {
                     "Round 3+: Sufficient evidence gathered across rounds — avoid further marginal page reads and synthesize your final answer now."
                 } else {
-                    "Top-ranked highlights/knowledge directly address this focused intent — answer concisely citing source URLs/attribution, or extract recommended_extract_urls[0] only if a detail is truncated."
+                    "Top-ranked highlights/knowledge directly address this focused intent — answer concisely using the host citation format or source URLs/attribution, or extract recommended_extract_urls[0] only if a detail is truncated."
                 };
                 (
                     NextStepHint::Answer,

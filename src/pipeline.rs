@@ -436,7 +436,7 @@ fn search_round_and_ceiling(
         None
     };
     let base_round = parsed.round.or(inferred_prior_round).unwrap_or(1);
-    let round = base_round.max(ctx.host_round.unwrap_or(1)).clamp(1, 15);
+    let round = base_round.max(ctx.host_round.unwrap_or(1)).max(1);
     let (perceived_difficulty, difficulty_source) = if round == 1 {
         (PerceivedDifficulty::Medium, "round1_default")
     } else if let Some(cd) = caller_difficulty {
@@ -490,7 +490,7 @@ pub fn search_plan_needs_s1(mut raw_args: Value, mut ctx: PlanContext) -> bool {
     if ctx.host_round.is_none()
         && let Some(hr) = raw_args.get("__host_round").and_then(Value::as_u64)
     {
-        ctx.host_round = Some((hr as u8).clamp(1, 15));
+        ctx.host_round = u8::try_from(hr).ok().filter(|&r| r > 0);
     }
     if let Some(obj) = raw_args.as_object_mut() {
         obj.remove("__meta_adapter");
@@ -601,7 +601,7 @@ pub fn search_plan(
     if ctx.host_round.is_none()
         && let Some(hr) = raw_args.get("__host_round").and_then(Value::as_u64)
     {
-        ctx.host_round = Some((hr as u8).clamp(1, 15));
+        ctx.host_round = u8::try_from(hr).ok().filter(|&r| r > 0);
     }
     if let Some(obj) = raw_args.as_object_mut() {
         obj.remove("__meta_adapter");
@@ -1204,7 +1204,7 @@ pub fn search_reduce(
         &deduped_know,
         accepted_subs.len(),
         any_retry,
-        round,
+        round.min(15),
         prior_query_count,
         prior_extract_count,
         active_adapter.as_ref(),
@@ -1253,6 +1253,7 @@ pub fn search_reduce(
             }
             let rel = ((0.8 / (1.0 + i as f64 * 0.08)) * 1000.0).round() / 1000.0;
             evidence.push(UnifiedEvidenceItem::WebHighlight {
+                source_id: crate::search::source_id(&h.url),
                 url: h.url.clone(),
                 domain: domain_of_url(&h.url),
                 title: h.title.clone(),
@@ -1293,7 +1294,7 @@ pub fn search_reduce(
         } else {
             next_step = NextStepHint::Answer;
             recommended_extract_urls.truncate(1);
-            next_step_reason = "Focused intent with returned highlights/knowledge — answer directly citing source URLs/attribution.".to_string();
+            next_step_reason = "Focused intent with returned highlights/knowledge — answer using the host citation format or source URLs/attribution.".to_string();
         }
     }
 
@@ -1344,7 +1345,7 @@ pub fn search_reduce(
     };
 
     let next_round = if matches!(next_step, NextStepHint::Read | NextStepHint::Revise) {
-        (round + 1).min(15)
+        round.saturating_add(1)
     } else {
         round
     };
@@ -1649,7 +1650,7 @@ pub fn extract_plan(
         .as_ref()
         .and_then(|a| a.policy.bm25_secondary_peak_ratio);
 
-    let round = parsed.round.unwrap_or(1).clamp(1, 15);
+    let round = parsed.round.unwrap_or(1).max(1);
     let turn = parsed.turn.unwrap_or(round).clamp(1, 50);
     let turns_remaining = parsed.turns_remaining.map(|tr| tr.min(50));
     let perceived_difficulty = parsed
@@ -2119,6 +2120,7 @@ fn extract_reduce_impl(
                 it.ssrf_blocked,
             );
             FanoutExtractedDocument {
+                source_id: it.extracted.then(|| crate::search::source_id(&it.url)),
                 url: it.url,
                 document_intent: it.document_intent,
                 title: it.title,
@@ -2137,7 +2139,7 @@ fn extract_reduce_impl(
     let pages_extracted = results.iter().filter(|r| r.extracted).count();
     let meeting_intent = results.iter().filter(|r| r.meets_intent).count();
     let next_round = if results.iter().any(|r| !r.meets_intent) {
-        (state.round + 1).min(15)
+        state.round.saturating_add(1)
     } else {
         state.round
     };

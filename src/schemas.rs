@@ -194,6 +194,7 @@ impl NextStepHint {
 pub enum UnifiedEvidenceItem {
     /// Ranked web highlight evidence item.
     WebHighlight {
+        source_id: String,
         /// Canonical public URL of the web or news result.
         url: String,
         /// Normalized hostname of `url` without leading `www.`.
@@ -402,6 +403,8 @@ pub struct ExtractRecoveryHint {
 /// Per-document output item for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutExtractedDocument {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
     /// Resolved canonical URL of the extracted page or PDF.
     pub url: String,
     /// Echoed `document_intent` used to center the BM25 window and score relevance.

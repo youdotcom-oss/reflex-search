@@ -341,6 +341,7 @@ impl ExecuteRequest {
 /// Normalized citation record extracted from `you-search` or `you-extract` results.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CitationItem {
+    pub item_index: usize,
     /// `"web"`, `"knowledge"`, or `"extract"`.
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1984,7 +1985,7 @@ fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(ev.len());
-    for item in ev {
+    for (item_index, item) in ev.iter().enumerate() {
         match item.get("kind").and_then(Value::as_str) {
             Some("web_highlight") => {
                 let Some(url) = item
@@ -1995,6 +1996,7 @@ fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {
                     continue;
                 };
                 out.push(CitationItem {
+                    item_index,
                     kind: "web".to_string(),
                     url: Some(url.to_string()),
                     title: item
@@ -2041,6 +2043,7 @@ fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {
                     })
                     .unwrap_or_default();
                 out.push(CitationItem {
+                    item_index,
                     kind: "knowledge".to_string(),
                     url: None,
                     title,
@@ -2068,7 +2071,7 @@ fn extract_doc_citations(structured: &Value) -> Vec<CitationItem> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for doc in docs {
+    for (item_index, doc) in docs.iter().enumerate() {
         if !doc
             .get("extracted")
             .and_then(Value::as_bool)
@@ -2095,6 +2098,7 @@ fn extract_doc_citations(structured: &Value) -> Vec<CitationItem> {
             None
         };
         out.push(CitationItem {
+            item_index,
             kind: "extract".to_string(),
             url: Some(url.to_string()),
             title: doc
