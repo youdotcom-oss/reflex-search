@@ -46,6 +46,30 @@ fn d0_rejects_undocumented_fields_even_if_empty() {
 }
 
 #[test]
+fn weak_late_search_can_revise_without_forced_synthesis() {
+    let Some(path) = std::env::var_os("D0_TEST_DIR") else {
+        return;
+    };
+    let engine = S1Engine::load(std::path::Path::new(&path)).unwrap();
+    for round in [3, 18] {
+        let args = json!({"intent":"Find release dates", "round":round,"sub_queries":[{"query":"Rust release history"}]});
+        let SearchPlanOutcome::Ready { state } =
+            search_plan(Some(&engine), args, PlanContext::default())
+        else {
+            panic!("not planned")
+        };
+        let empty: UpstreamSearchBranchResponse = serde_json::from_value(
+            json!({"branch_idx":0,"data":{"results":{"web":[],"news":[],"knowledge":[]}}}),
+        )
+        .unwrap();
+        let data = search_reduce(Some(&engine), *state, &[empty])
+            .structured_content
+            .unwrap();
+        assert_eq!(data["next_step"], "revise");
+        assert_eq!(data["next_round"], round + 1);
+    }
+}
+#[test]
 fn d0_routes_all_13_default_adapters_and_reduces_with_three_states() {
     let Some(path) = std::env::var_os("D0_TEST_DIR") else {
         return;

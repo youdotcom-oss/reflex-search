@@ -1604,7 +1604,7 @@ pub fn rank_and_route_with_s1_with_progress(
             (
                 NextStepHint::Stop,
                 format!(
-                    "Round {eff_round}: Repeated search rounds reached diminishing marginal evidence gain — stop searching and synthesize your best grounded answer citing verified sources."
+                    "Round {eff_round}: Stop repeating this search intent. Pursue only distinct unresolved claims or synthesize from verified sources."
                 ),
                 Vec::new(),
             )
@@ -1687,20 +1687,10 @@ pub fn rank_and_route_with_s1_with_progress(
             }
 
             if !top_web_urls.is_empty() && should_read {
-                let reason = if eff_round == 1 {
-                    "Call you-extract on recommended_extract_urls (1–3 pages) to verify full-page details, tables, or missing facets before answering."
-                } else if eff_round == 2 {
-                    "Round 2: Extract at most 1–2 high-value URLs from recommended_extract_urls to resolve remaining gaps, then transition to synthesis."
-                } else {
-                    "Round 3+: Extract only recommended_extract_urls[0] to verify the final missing quote or table, then synthesize immediately."
-                };
+                let reason = "Read recommended sources needed for outstanding claims. Avoid repeating satisfied reads. Continue for unresolved requirements; synthesize when sufficient evidence is available.";
                 (NextStepHint::Read, reason.to_string(), top_web_urls)
             } else {
-                let reason = if eff_round >= 3 {
-                    "Round 3+: Sufficient evidence gathered across rounds — avoid further marginal page reads and synthesize your final answer now."
-                } else {
-                    "Top-ranked highlights/knowledge directly address this focused intent — answer concisely using the host citation format or source URLs/attribution, or extract recommended_extract_urls[0] only if a detail is truncated."
-                };
+                let reason = "Evidence appears sufficient for this search intent. If other requirements remain, search or read for those gaps. Otherwise synthesize with citations.";
                 (
                     NextStepHint::Answer,
                     reason.to_string(),

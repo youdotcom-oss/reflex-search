@@ -1189,8 +1189,8 @@ pub fn search_reduce(
     let mut coverage_score: Option<f64> = None;
     let mut set_shape_prob: Option<f64> = None;
     let mut highlights_sufficient_prob: Option<f64> = None;
-    let mut next_step: NextStepHint;
-    let mut next_step_reason: String;
+    let next_step: NextStepHint;
+    let next_step_reason: String;
     let mut policy_change = None;
     let mut recommended_extract_urls: Vec<String>;
     let used_s1: bool;
@@ -1323,20 +1323,6 @@ pub fn search_reduce(
         coverage_score,
         evidence.len(),
     );
-
-    if round >= 3 && next_step == NextStepHint::Revise {
-        if !recommended_extract_urls.is_empty() {
-            next_step = NextStepHint::Read;
-            next_step_reason = format!(
-                "Round {round}: Avoid further search drift — extract recommended_extract_urls via you-extract, then synthesize your final answer."
-            );
-        } else {
-            next_step = NextStepHint::Stop;
-            next_step_reason = format!(
-                "Round {round}: Repeated search rounds reached diminishing returns — synthesize from gathered evidence now and note any unverified part."
-            );
-        }
-    }
 
     let zero_guidance = if evidence.is_empty() {
         Some(ZERO_RESULT_RETRY_GUIDANCE.to_string())

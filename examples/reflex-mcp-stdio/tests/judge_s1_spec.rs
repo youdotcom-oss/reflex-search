@@ -222,6 +222,11 @@ fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring
     )
     .expect("gate 2 round 3");
     assert!(g2_r3.recommended_extract_urls.len() <= 1);
+    assert!(g2_r1.next_step_reason.contains("outstanding claims"));
+    assert!(
+        g2_r3.next_step_reason.contains("outstanding claims")
+            || g2_r3.next_step_reason.contains("other requirements remain")
+    );
 
     // 4. ScoreHead extract relevance + lexical fallback
     let docs = vec![
