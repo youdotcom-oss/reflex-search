@@ -130,6 +130,7 @@ fn default_bm25_budget() -> usize {
 
 fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) -> Result<Value> {
     match op {
+        "harness" => crate::harness::dispatch(serde_json::from_slice(req_bytes)?),
         "tool_contracts" => {
             let req: ToolContractsReq =
                 serde_json::from_slice(req_bytes).context("invalid tool_contracts request JSON")?;

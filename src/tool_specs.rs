@@ -4,8 +4,7 @@
 //! from a single Rust source of truth so model-facing tool descriptions and parameter schemas never drift.
 
 use crate::schemas::{
-    CalibrateInput, CalibrateOutput, FanoutExtractInput, FanoutExtractOutput, FanoutSearchInput,
-    FanoutSearchOutput,
+    FanoutExtractInput, FanoutExtractOutput, FanoutSearchInput, FanoutSearchOutput,
 };
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
@@ -20,8 +19,7 @@ pub const REFLEX_EXTRACT_TOOL_NAME: &str = YOU_EXTRACT_TOOL_NAME;
 
 pub const YOU_SEARCH_TITLE: &str = "You.com Parallel Web & Knowledge Search";
 pub const YOU_EXTRACT_TITLE: &str = "You.com Parallel Web & PDF Extract with Intent Scoring";
-pub const YOU_CALIBRATE_TITLE: &str =
-    "Stateless ZDR System 1 Adapter Calibration (`X-YDC-Adapter`)";
+pub const YOU_CALIBRATE_TITLE: &str = "Calibrate a D0 residual from verified grouped outcomes";
 
 pub const REFLEX_SEARCH_TITLE: &str = YOU_SEARCH_TITLE;
 pub const REFLEX_EXTRACT_TITLE: &str = YOU_EXTRACT_TITLE;
@@ -46,13 +44,7 @@ pub const YOU_EXTRACT_DESCRIPTION: &str = concat!(
 pub const REFLEX_SEARCH_DESCRIPTION: &str = YOU_SEARCH_DESCRIPTION;
 pub const REFLEX_EXTRACT_DESCRIPTION: &str = YOU_EXTRACT_DESCRIPTION;
 
-pub const YOU_CALIBRATE_DESCRIPTION: &str = concat!(
-    "Fit a compact `< 4 KB` `int8` HMAC-SHA256 signed `rxa1.*` adapter token in RAM from development-split `rollouts[]` (Option A), structured `items[]` (Option B), or `cases[]` (`<= 8 MB` total, zero bytes persisted server-side), warm-starting on `base_adapter` and gating graduation via 5-fold stratified CV + 95% Wilson.\n>\n",
-    "How to use `you-calibrate`:\n",
-    "- Pass `rollouts` (`20–100` graded non-holdout trajectories) to fit all 3 System 1 heads (`worth_reading`, `extract_relevance`, `next_step_stop`) and bidirectional trajectory policy knobs (`round2_hard_ceiling`, `round3_max_extract_urls`, `doc_meets_intent_floor`, `min_answer_round`, `broad_taper_round`) jointly with provenance- & censoring-aware credit assignment.\n",
-    "- Pass `base_adapter` (such as `\"glm-5.4\"`, `\"qwen3.8-flash\"`, `\"qwen4-max\"`, `\"minimax-m3\"`, or `\"identity\"`) to warm-start residual shrinkage (`w = w_prior + delta_w`) from the loaded `v0.4.6` artifact adapter and require 5-fold CV to beat that prior.\n",
-    "- When `graduated === true`, configure `adapter_token` in your MCP client HTTP header `X-YDC-Adapter` (or `REFLEX_ADAPTER` on stdio) for `0` LLM context token overhead; when `graduated === false`, keep `fallback_adapter_token` or universal `v0.4.6` base heads."
-);
+pub const YOU_CALIBRATE_DESCRIPTION: &str = "d0-v1. Audit model and harness traces locally first. Supply one directly supervised target; text is serialized {context,candidate_id} for a web finalist or an exact displayed DocToScore for extraction. See skill://you-calibrate/references/contract.md. No rollouts, policy overrides or stop fitting. Insufficient evidence returns no token.";
 
 /// Wire projection format for tool definitions exported by `reflex-search`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,11 +253,21 @@ pub fn canonical_calibrate_contract() -> CanonicalToolContract {
         name: YOU_CALIBRATE_TOOL_NAME,
         title: YOU_CALIBRATE_TITLE,
         description: YOU_CALIBRATE_DESCRIPTION,
-        input_schema: clean_object_schema::<CalibrateInput>(true),
-        output_schema: clean_object_schema::<CalibrateOutput>(false),
+        input_schema: json!({"type":"object","required":["target","cases"],"additionalProperties":false,
+                "properties":{"target":{"description":"Supervised decision head.","type":"string","enum":["worth_reading","extract_relevance"]},
+                "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"array","minItems":1,"maxItems":300,"items":{"type":"object",
+                    "required":["doc_kind","text","outcome","group_id"],"additionalProperties":false,
+                    "properties":{"doc_kind":{"description":"Use search_hit for worth or extracted_doc for relevance.","type":"string","enum":["search_hit","extracted_doc"]},
+                    "text":{"description":"Serialized finalist context and candidate_id or the exact displayed DocToScore.","type":"string","minLength":1,"maxLength":131072},"outcome":{"description":"Directly verified outcome for this target.","type":"boolean"},
+                    "group_id":{"description":"Common task root kept together during cross-validation.","type":"string","minLength":1},"weight":{"description":"Optional relative importance.","type":"number","minimum":0.1,"maximum":5}}}}}}),
+        output_schema: json!({"type":"object","required":["schema_version","graduated","encoder_fingerprint","target","cases","groups","adapter_token","byte_length","cv_report","kid"],
+                "properties":{"schema_version":{"description":"Version of the calibration response.","const":"d0-v1"},"graduated":{"description":"Whether the correction passed the grouped validation gates.","type":"boolean"},
+                "encoder_fingerprint":{"description":"Checkpoint identity binding the correction.","type":"string"},"target":{"description":"Supervised decision head.","type":"string"},"kid":{"description":"Signing key identifier.","type":"string"},
+                "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"integer"},"groups":{"description":"Distinct task groups.","type":"integer"},"adapter_token":{"description":"Signed correction, null when not graduated.","type":["string","null"]},
+                "byte_length":{"description":"Signed token length, otherwise null.","type":["integer","null"]},"cv_report":{"description":"Grouped out-of-fold metrics, null if insufficient evidence.","type":["object","null"]}}}),
         read_only_hint: true,
         destructive_hint: false,
-        open_world_hint: true,
+        open_world_hint: false,
     }
 }
 

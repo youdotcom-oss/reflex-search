@@ -120,6 +120,7 @@ impl LayerNorm {
     }
 }
 
+thread_local! {static H83: std::cell::RefCell<Option<Vec<Vec<f32>>>>=const {std::cell::RefCell::new(None)};}
 struct TwoLayerMlp {
     fc1: Linear,
     fc2: Linear,
@@ -144,6 +145,11 @@ impl TwoLayerMlp {
         for v in &mut h {
             *v = *v / (1.0 + (-*v).exp());
         }
+        H83.with(|t| {
+            if let Some(x) = t.borrow_mut().as_mut() {
+                x.push(h.clone())
+            }
+        });
         self.fc2.forward_1(&h)
     }
 }
@@ -285,13 +291,17 @@ struct NoulHead {
 
 impl NoulHead {
     fn load(t: &Tensors<'_>, d: usize) -> Result<Self> {
+        Self::load_prefixed(t, d, "noul")
+    }
+
+    fn load_prefixed(t: &Tensors<'_>, d: usize, p: &str) -> Result<Self> {
         Ok(Self {
             d,
-            wk_lin: Linear::load(t, "noul.w_k.0", d, d, false)?,
-            wk_ln: LayerNorm::load(t, "noul.w_k.1", d)?,
-            attn_scale: t.f32("noul.attn_scale", &[1])?[0],
-            ln: LayerNorm::load(t, "noul.ln", 4 * d)?,
-            mlp: TwoLayerMlp::load(t, "noul.mlp", 4 * d, d, 1)?,
+            wk_lin: Linear::load(t, &format!("{p}.w_k.0"), d, d, false)?,
+            wk_ln: LayerNorm::load(t, &format!("{p}.w_k.1"), d)?,
+            attn_scale: t.f32(&format!("{p}.attn_scale"), &[1])?[0],
+            ln: LayerNorm::load(t, &format!("{p}.ln"), 4 * d)?,
+            mlp: TwoLayerMlp::load(t, &format!("{p}.mlp"), 4 * d, d, 1)?,
         })
     }
 
@@ -329,8 +339,18 @@ struct ScoreHead {
 
 impl ScoreHead {
     fn load(t: &Tensors<'_>, d: usize, num_metrics: usize, num_ranks: usize) -> Result<Self> {
-        let raw_c0 = t.f32("score.raw_c0", &[num_metrics, 1])?;
-        let raw_diffs = t.f32("score.raw_diffs", &[num_metrics, num_ranks - 2])?;
+        Self::load_prefixed(t, d, num_metrics, num_ranks, "score")
+    }
+
+    fn load_prefixed(
+        t: &Tensors<'_>,
+        d: usize,
+        num_metrics: usize,
+        num_ranks: usize,
+        p: &str,
+    ) -> Result<Self> {
+        let raw_c0 = t.f32(&format!("{p}.raw_c0"), &[num_metrics, 1])?;
+        let raw_diffs = t.f32(&format!("{p}.raw_diffs"), &[num_metrics, num_ranks - 2])?;
         let mut cutpoints = Vec::with_capacity(num_metrics);
         for m in 0..num_metrics {
             let c0 = raw_c0[m];
@@ -345,13 +365,13 @@ impl ScoreHead {
         Ok(Self {
             d,
             num_ranks,
-            wk_lin: Linear::load(t, "score.w_k.0", d, d, false)?,
-            wk_ln: LayerNorm::load(t, "score.w_k.1", d)?,
-            attn_scale: t.f32("score.attn_scale", &[1])?[0],
-            ln: LayerNorm::load(t, "score.ln", 4 * d)?,
-            mlp_pres: TwoLayerMlp::load(t, "score.mlp_pres", 4 * d, d, 1)?,
-            mlp_trunk: TwoLayerMlp::load(t, "score.mlp_trunk", 4 * d, d, 1)?,
-            scale_proj: Linear::load(t, "score.scale_proj", 1, 4 * d, true)?,
+            wk_lin: Linear::load(t, &format!("{p}.w_k.0"), d, d, false)?,
+            wk_ln: LayerNorm::load(t, &format!("{p}.w_k.1"), d)?,
+            attn_scale: t.f32(&format!("{p}.attn_scale"), &[1])?[0],
+            ln: LayerNorm::load(t, &format!("{p}.ln"), 4 * d)?,
+            mlp_pres: TwoLayerMlp::load(t, &format!("{p}.mlp_pres"), 4 * d, d, 1)?,
+            mlp_trunk: TwoLayerMlp::load(t, &format!("{p}.mlp_trunk"), 4 * d, d, 1)?,
+            scale_proj: Linear::load(t, &format!("{p}.scale_proj"), 1, 4 * d, true)?,
             cutpoints,
         })
     }
@@ -363,6 +383,29 @@ impl ScoreHead {
         metric_id: usize,
         t_rank: f32,
         b_rank: &[f32],
+    ) -> (f32, Vec<f32>) {
+        self.forward_inner(st, e_q, metric_id, t_rank, b_rank, true)
+    }
+
+    fn forward_inner(
+        &self,
+        st: &StateEncoding,
+        e_q: &[f32],
+        metric_id: usize,
+        t_rank: f32,
+        b_rank: &[f32],
+        presence: bool,
+    ) -> (f32, Vec<f32>) {
+        let (pres, raw) = self.forward_raw(st, e_q, metric_id, presence);
+        (pres, Self::calibrate_rank(&raw, t_rank, b_rank))
+    }
+
+    fn forward_raw(
+        &self,
+        st: &StateEncoding,
+        e_q: &[f32],
+        metric_id: usize,
+        presence: bool,
     ) -> (f32, Vec<f32>) {
         let d = self.d;
         let sqrt_d = (d as f32).sqrt();
@@ -379,7 +422,11 @@ impl ScoreHead {
         }
         self.ln.apply(&mut fused);
 
-        let logit_pres = self.mlp_pres.forward_1(&fused)[0];
+        let logit_pres = if presence {
+            self.mlp_pres.forward_1(&fused)[0]
+        } else {
+            0.0
+        };
         let eta = self.mlp_trunk.forward_1(&fused)[0];
         let scale = softplus(self.scale_proj.forward_1(&fused)[0]).max(0.05);
 
@@ -397,6 +444,10 @@ impl ScoreHead {
             *p /= sum_raw;
         }
 
+        (logit_pres, p_raw)
+    }
+
+    fn calibrate_rank(p_raw: &[f32], t_rank: f32, b_rank: &[f32]) -> Vec<f32> {
         let logits_cal: Vec<f32> = p_raw
             .iter()
             .enumerate()
@@ -408,7 +459,7 @@ impl ScoreHead {
         for e in &mut exps {
             *e /= sum_e.max(1e-12);
         }
-        (logit_pres, exps)
+        exps
     }
 }
 
@@ -478,7 +529,11 @@ fn unwrap_state(raw_state: &Value) -> (String, String) {
     )
 }
 
+#[path = "s1/cons_heads.rs"]
+pub mod cons_heads;
+
 pub struct S1Engine {
+    cons: cons_heads::ConsHeads,
     model: Model,
     choice: ChoiceHead,
     noul: NoulHead,
@@ -494,9 +549,12 @@ pub struct S1Engine {
 
 impl S1Engine {
     pub fn load(artifact_dir: &Path) -> Result<Self> {
-        let heads_dir = std::env::var("S1_HEADS_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|_| artifact_dir.to_path_buf());
+        crate::weights::verify_artifact_dir(artifact_dir)?;
+        ensure!(
+            super::simd::weights_mode() == super::simd::Weights::Int8,
+            "D0 requires INT8"
+        );
+        let heads_dir = artifact_dir;
         let heads_json_path = heads_dir.join("heads.json");
         let heads_st_path = heads_dir.join("heads.safetensors");
         ensure!(
@@ -548,12 +606,10 @@ impl S1Engine {
             .unwrap_or_default();
         let cal = heads_meta["calibration"].clone();
         let cal_json_path = heads_dir.join("calibration.json");
-        let artifact_cal: Value = std::fs::read(&cal_json_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(Value::Null);
-
+        let artifact_cal: Value = serde_json::from_slice(&std::fs::read(cal_json_path)?)?;
+        let cons = cons_heads::ConsHeads::load(artifact_dir, d)?;
         let eng = Self {
+            cons,
             model,
             choice,
             noul,
@@ -967,7 +1023,7 @@ impl S1Engine {
             let model_name = obj
                 .get("model")
                 .and_then(|v| v.as_str())
-                .unwrap_or("reflex-search-0.4.6")
+                .unwrap_or("reflex-search-0.5.0")
                 .to_string();
             let pair = unwrap_state(obj.get("state").unwrap_or(&Value::Null));
             if !unique_pairs.contains(&pair) {
@@ -1039,6 +1095,26 @@ impl S1Engine {
             out_items.push(self.evaluate_questions(&m_name, st, qs)?);
         }
         Ok(out_items)
+    }
+
+    pub(crate) fn d0_tokenize_with_ends(
+        &self,
+        prefix_chars: usize,
+        text: &str,
+    ) -> (Vec<u32>, Vec<bool>, Vec<usize>) {
+        self.model.d0_tokenize_with_ends(prefix_chars, text)
+    }
+
+    pub(crate) fn d0_encode_piece(&self, text: &str) -> Vec<u32> {
+        self.model.d0_encode_piece(text)
+    }
+
+    pub(crate) fn d0_bos_eos(&self) -> (u32, u32) {
+        self.model.d0_bos_eos()
+    }
+
+    pub(crate) fn d0_prompt_vec(&self, qid: &str) -> Option<Vec<f32>> {
+        self.query_texts.get(qid).map(|t| self.get_prompt_vec(t))
     }
 
     pub fn handle_systemone_batch(&self, req_bytes: &[u8]) -> Result<Vec<u8>> {

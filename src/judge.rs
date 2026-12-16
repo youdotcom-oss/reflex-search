@@ -1,11 +1,11 @@
 //! Gate 1 preflight, Gate 2 unified ranking & turn-adaptive routing, and extract intent scoring.
 
-use crate::adapter::{EncodedCalibrationCase, VerifiedReflexAdapter, apply_adapter_prob_shift};
+use crate::adapter::{VerifiedReflexAdapter, apply_adapter_prob_shift};
 use crate::bm25::select_bm25_judge_snippets;
 use crate::s1_engine::S1Engine;
 use crate::schemas::{
-    CalibrateCaseInput, CalibrateDocKind, CalibrateTarget, ExtractHintAction, ExtractRecoveryHint,
-    FanoutSubQueryInput, NextStepHint, PerceivedDifficulty, UnifiedEvidenceItem,
+    ExtractHintAction, ExtractRecoveryHint, FanoutSubQueryInput, NextStepHint, PerceivedDifficulty,
+    UnifiedEvidenceItem,
 };
 use crate::search::domain_of_url;
 use regex::Regex;
@@ -125,6 +125,7 @@ pub struct Gate1Outcome {
 pub struct Gate2Outcome {
     pub evidence: Vec<UnifiedEvidenceItem>,
     pub filtered_count: usize,
+    pub policy_change: Option<&'static str>,
     pub evidence_coverage_score: f64,
     /// `P(set-shaped intent)` from the fitted `set_shape` head over the summary state, when installed.
     pub set_shape_prob: Option<f64>,
@@ -137,7 +138,7 @@ pub struct Gate2Outcome {
     pub s1_latency_ms: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct DocToScore {
     pub url: String,
     pub title: String,
@@ -505,7 +506,7 @@ pub fn preflight_sub_queries_with_s1(
         .iter()
         .map(|(_, clean_q)| {
             json!({
-                "model": "reflex-search-0.4.6",
+                "model": "reflex-search-0.5.0",
                 "state": {
                     "__s1_doc_kind": "query_intent",
                     "text": format!("Intent: {intent_clean}\nSub-query: {}", truncate_chars(clean_q, 400)),
@@ -530,7 +531,7 @@ pub fn preflight_sub_queries_with_s1(
             json!("None of the candidate queries match the research intent."),
         );
         batch_items.push(json!({
-            "model": "reflex-search-0.4.6",
+            "model": "reflex-search-0.5.0",
             "state": {
                 "__s1_doc_kind": "choice_state",
                 "text": format!("Research intent: {intent_clean}"),
@@ -693,7 +694,7 @@ pub fn format_fanout_summary_state(
     )
 }
 
-/// Gate 2 unified ranker & turn-adaptive router (`v0.4.6`).
+/// Gate 2 unified ranker & turn-adaptive router (D0).
 #[allow(clippy::too_many_arguments)]
 pub fn rank_and_route_with_s1(
     engine: Option<&S1Engine>,
@@ -954,9 +955,61 @@ pub fn rank_and_route_with_s1_with_progress(
         .map(|c| c.id.clone())
         .collect();
 
+    let context = crate::consolidated::Gate2Context {
+        candidates: candidates
+            .iter()
+            .map(|c| match &c.kind {
+                TaggedKind::Web(h) => crate::consolidated::ConsCandidate {
+                    id: c.id.clone(),
+                    is_web: true,
+                    key: h.url.clone(),
+                    line: c.choice_text.clone(),
+                    finalist: top_finalist_ids.contains(&c.id),
+                    rrf_score: h.rrf_score,
+                    native_rank: h.native_rank,
+                    branch_count: h.branch_count,
+                    matched: h.matched_branches.clone(),
+                    primary: h.query.clone(),
+                },
+                TaggedKind::Know(k) => {
+                    let attr = if k.attribution.is_empty() {
+                        "licensed_provider".to_string()
+                    } else {
+                        k.attribution.join(", ")
+                    };
+                    crate::consolidated::ConsCandidate {
+                        id: c.id.clone(),
+                        is_web: false,
+                        key: format!(
+                            "k:{}|{}",
+                            k.title,
+                            k.as_of
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("")
+                        ),
+                        line: crate::consolidated::knowledge_line(
+                            &truncate_chars(&collapse_ws(&k.title), 95),
+                            &attr,
+                            k.as_of.as_deref(),
+                            &truncate_chars(&collapse_ws(&k.description), 340),
+                        ),
+                        finalist: false,
+                        rrf_score: k.rrf_score,
+                        native_rank: 0,
+                        branch_count: k.branch_count,
+                        matched: Vec::new(),
+                        primary: k.query.clone(),
+                    }
+                }
+            })
+            .collect(),
+        summary_text: fused_summary_text.clone(),
+    };
+
     let mut pass_items: Vec<Value> = Vec::with_capacity(candidates.len() + 2);
     pass_items.push(json!({
-        "model": "reflex-search-0.4.6",
+        "model": "reflex-search-0.5.0",
         "state": {
             "__s1_doc_kind": "choice_state",
             "text": format!("Question: {}\nSearch query: {}", truncate_chars(intent, 420), sub_joined),
@@ -995,7 +1048,7 @@ pub fn rank_and_route_with_s1_with_progress(
             }
         }
         pass_items.push(json!({
-            "model": "reflex-search-0.4.6",
+            "model": "reflex-search-0.5.0",
             "state": { "__s1_doc_kind": "search_return", "text": c.state_text },
             "questions": qs,
         }));
@@ -1028,7 +1081,7 @@ pub fn rank_and_route_with_s1_with_progress(
     // adapter shifts and the Round-1 `highlights_sufficient` probe operate on `summary_z`.
     summary_qs.insert("state_z".to_string(), json!({ "type": "state_z" }));
     pass_items.push(json!({
-        "model": "reflex-search-0.4.6",
+        "model": "reflex-search-0.5.0",
         "state": { "__s1_doc_kind": "fanout_summary", "text": fused_summary_text },
         "questions": Value::Object(summary_qs),
     }));
@@ -1039,7 +1092,7 @@ pub fn rank_and_route_with_s1_with_progress(
             truncate_chars(&collapse_ws(intent), 100)
         );
         pass_items.push(json!({
-            "model": "reflex-search-0.4.6",
+            "model": "reflex-search-0.5.0",
             "state": { "__s1_doc_kind": "fanout_summary", "text": intent_stub },
             "questions": {
                 "noul_intent_is_set_shaped": {
@@ -1050,8 +1103,7 @@ pub fn rank_and_route_with_s1_with_progress(
         }));
     }
 
-    let res_items = run_s1_cpu_batch(engine, &pass_items)?;
-
+    let res_items = engine.consolidated_answers(&context, &pass_items).ok()?;
     let mut cond_choice_prob_map: HashMap<String, f64> = HashMap::new();
     let mut cand_chunk_size_map: HashMap<String, usize> = HashMap::new();
     let mut min_abstain_prob = 1.0f64;
@@ -1114,7 +1166,7 @@ pub fn rank_and_route_with_s1_with_progress(
             let z_vec: Option<Vec<f32>> = res_items
                 .get(1 + idx)
                 .and_then(|v| v.get("answers"))
-                .and_then(|a| a.get("state_z"))
+                .and_then(|a| a.get("d0_span_z"))
                 .and_then(|sz| sz.get("z"))
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -1450,6 +1502,7 @@ pub fn rank_and_route_with_s1_with_progress(
         None
     };
 
+    let mut policy_change = None;
     let (next_step, next_step_reason, recommended_extract_urls) = if kept.is_empty()
         || (pool_truly_abstained && top_score < 0.16)
     {
@@ -1627,9 +1680,12 @@ pub fn rank_and_route_with_s1_with_progress(
             };
             let enforce_min_ans =
                 !direct_answer_ready && eff_round < min_ans_round && max_rec_urls > 0;
-            let should_read_v046 = enforce_min_ans || raw_should_read;
+            let should_read = enforce_min_ans || raw_should_read;
+            if enforce_min_ans && !raw_should_read && !top_web_urls.is_empty() {
+                policy_change = Some("depth");
+            }
 
-            if !top_web_urls.is_empty() && should_read_v046 {
+            if !top_web_urls.is_empty() && should_read {
                 let reason = if eff_round == 1 {
                     "Call you-extract on recommended_extract_urls (1–3 pages) to verify full-page details, tables, or missing facets before answering."
                 } else if eff_round == 2 {
@@ -1653,8 +1709,54 @@ pub fn rank_and_route_with_s1_with_progress(
         }
     };
 
+    let recommended_extract_urls = {
+        let mut urls = recommended_extract_urls;
+        if next_step == NextStepHint::Read
+            && eff_round <= 2
+            && !is_hard_shape
+            && !unverified_quote
+            && let Some(cuts) = adapter.and_then(|a| a.policy.early_worth_milli)
+        {
+            let before = urls.len();
+            let mut slot = 0;
+            urls.retain(|candidate| {
+                slot += 1;
+                let floor = match (eff_round, slot) {
+                    (1, 2) => cuts[0],
+                    (1, 3) => cuts[1],
+                    (2, 2) => cuts[2],
+                    _ => return true,
+                };
+                let score = kept.iter().find_map(|item| match item {
+                    UnifiedEvidenceItem::WebHighlight {
+                        url,
+                        worth_reading_prob,
+                        ..
+                    } if url == candidate => *worth_reading_prob,
+                    _ => None,
+                });
+                score.is_none_or(|v| (v * 1000.).round() >= f64::from(floor))
+            });
+            if urls.len() != before {
+                policy_change = Some("personal-worth");
+            }
+        }
+        if next_step == NextStepHint::Read
+            && eff_round <= 2
+            && !is_broad_research
+            && !unverified_quote
+            && let Some(cap) = adapter.and_then(|a| a.policy.focused_read_cap)
+        {
+            if urls.len() > usize::from(cap) {
+                policy_change = Some("focus");
+            }
+            urls.truncate(usize::from(cap));
+        }
+        urls
+    };
     let filtered_count = scored_entries.len().saturating_sub(kept.len());
     Some(Gate2Outcome {
+        policy_change,
         evidence: kept,
         filtered_count,
         evidence_coverage_score: round3(coverage_norm),
@@ -1924,6 +2026,23 @@ pub fn score_extracted_docs_with_s1(
     score_extracted_docs_with_s1_adapted(engine, docs, None)
 }
 
+pub(crate) fn extraction_text(d: &DocToScore) -> String {
+    let snip = select_bm25_judge_snippets(&d.markdown, Some(&d.document_intent), 220, 680);
+    let u_short = short_url_with_path(&d.url, 80);
+    let raw_title = if d.title.trim().is_empty() {
+        &u_short
+    } else {
+        &d.title
+    };
+    let t_clean = truncate_chars(&collapse_ws(raw_title), 140);
+    let intent_clean = truncate_chars(&collapse_ws(&d.document_intent), 380);
+    format!(
+        "Intent: {intent_clean}\nSource: {u_short} | {t_clean}\nLead: {}\nMatched Window: {}",
+        truncate_chars(&snip.lead, 220),
+        truncate_chars(&snip.matched_window, 680)
+    )
+}
+
 pub fn score_extracted_docs_with_s1_adapted(
     engine: Option<&S1Engine>,
     docs: &[DocToScore],
@@ -1950,15 +2069,6 @@ pub fn score_extracted_docs_with_s1_adapted(
             continue;
         }
         active_indices.push(idx);
-        let snip = select_bm25_judge_snippets(&d.markdown, Some(&d.document_intent), 220, 680);
-        let u_short = short_url_with_path(&d.url, 80);
-        let raw_title = if d.title.trim().is_empty() {
-            &u_short
-        } else {
-            &d.title
-        };
-        let t_clean = truncate_chars(&collapse_ws(raw_title), 140);
-        let intent_clean = truncate_chars(&collapse_ws(&d.document_intent), 380);
         let mut qs = Map::new();
         qs.insert(
             "score_extract_relevance".to_string(),
@@ -1972,14 +2082,10 @@ pub fn score_extracted_docs_with_s1_adapted(
             qs.insert("state_z".to_string(), json!({ "type": "state_z" }));
         }
         batch_items.push(json!({
-            "model": "reflex-search-0.4.6",
+            "model": "reflex-search-0.5.0",
             "state": {
                 "__s1_doc_kind": "extracted_doc",
-                "text": format!(
-                    "Intent: {intent_clean}\nSource: {u_short} | {t_clean}\nLead: {}\nMatched Window: {}",
-                    truncate_chars(&snip.lead, 220),
-                    truncate_chars(&snip.matched_window, 680)
-                ),
+                "text": extraction_text(d),
             },
             "questions": qs,
         }));
@@ -2086,155 +2192,57 @@ pub fn score_extracted_docs_with_s1_adapted(
     }
 }
 
-pub fn encode_calibration_cases_with_s1(
-    engine: Option<&S1Engine>,
-    target: CalibrateTarget,
-    cases: &[CalibrateCaseInput],
-) -> Option<(Vec<EncodedCalibrationCase>, u64)> {
-    let engine = engine?;
-    if cases.is_empty() {
-        return None;
-    }
-    let t0 = Instant::now();
-    let mut encoded = Vec::with_capacity(cases.len());
+pub(crate) fn extraction_features(engine: &S1Engine, text: &str) -> Option<(Vec<f32>, f64)> {
+    let item = json!({"state":{"__s1_doc_kind":"extracted_doc","text":truncate_chars(text,4000)},"questions":{"state_z":{"type":"state_z"},"score_extract_relevance":{
+        "type": "score",
+        "instructions": "Rate how directly and completely this extracted webpage or PDF passage satisfies the document intent from 1 to 5.",
+        "criteria": ["Irrelevant", "Weak", "Context", "Strong", "Direct"],
+    }}});
+    let batch = run_s1_cpu_batch(engine, &[item])?;
+    let answers = batch.first()?.get("answers")?;
+    let z = serde_json::from_value(answers["state_z"]["z"].clone()).ok()?;
+    let score = answers["score_extract_relevance"]["score"].as_f64()?;
+    Some((z, (score / 4.).clamp(0.02, 0.98)))
+}
 
-    for chunk in cases.chunks(64) {
-        let items: Vec<Value> = chunk
-            .iter()
+pub fn derive_choice_from_relevance(
+    item0: &Value,
+    score_by_id: &std::collections::HashMap<String, f64>,
+) -> Value {
+    let mut answers = serde_json::Map::new();
+    let empty = serde_json::Map::new();
+    for (q_key, q) in item0["questions"].as_object().unwrap_or(&empty) {
+        let ids: Vec<String> = q["criteria"]
+            .as_object()
             .map(|c| {
-                let doc_kind = match c.doc_kind {
-                    CalibrateDocKind::SearchHit => "search_return",
-                    CalibrateDocKind::ExtractedDoc => "extracted_doc",
-                    CalibrateDocKind::EvidencePack => "fanout_summary",
-                };
-                let mut qs = Map::new();
-                qs.insert("state_z".to_string(), json!({ "type": "state_z" }));
-                match target {
-                    CalibrateTarget::WorthReading => {
-                        qs.insert(
-                            "noul_hit_worth_reading".to_string(),
-                            json!({
-                                "type": "boolean",
-                                "instructions": "This candidate search hit is worth fetching in full to answer the user task."
-                            }),
-                        );
-                    }
-                    CalibrateTarget::ExtractRelevance => {
-                        qs.insert(
-                            "score_extract_relevance".to_string(),
-                            json!({
-                                "type": "score",
-                                "instructions": "Rate how directly and completely this extracted webpage or PDF passage satisfies the document intent from 1 to 5.",
-                                "criteria": ["Irrelevant", "Weak", "Context", "Strong", "Direct"],
-                            }),
-                        );
-                    }
-                    CalibrateTarget::SetShape => {
-                        if engine.has_query("noul_intent_is_set_shaped") {
-                            qs.insert(
-                                "noul_intent_is_set_shaped".to_string(),
-                                json!({
-                                    "type": "boolean",
-                                    "instructions": "The user task asks for an exhaustive list, set of items, or exact count of a set."
-                                }),
-                            );
-                        }
-                    }
-                    CalibrateTarget::NextStepStop => {
-                        qs.insert(
-                            "choice_next_step".to_string(),
-                            json!({
-                                "type": "choice",
-                                "instructions": "Given the research intent and current parallel search returns, which next action should the search runtime take?",
-                                "criteria": {
-                                    "answer": "Answer directly from the returned highlights and knowledge facts because they already state the requested facts clearly.",
-                                    "read": "Call reflex-extract on the top-ranked authoritative URL(s) because full page tables, quotes, or detailed verification are needed.",
-                                    "revise": "Revise and run a follow-up search with relaxed constraints or new angles because current returns are empty or off-target.",
-                                    "stop": "Stop searching and state the remaining evidence gap because repeated searches failed to surface authoritative sources.",
-                                    "none_of_the_above": "None of the candidate actions apply."
-                                }
-                            }),
-                        );
-                    }
-                }
-                json!({
-                    "model": "reflex-search-0.4.6",
-                    "state": {
-                        "__s1_doc_kind": doc_kind,
-                        "text": truncate_chars(&c.text, 4000),
-                    },
-                    "questions": qs,
-                })
+                c.keys()
+                    .filter(|k| k.as_str() != "none_of_the_above")
+                    .cloned()
+                    .collect()
             })
+            .unwrap_or_default();
+        let scores: Vec<f64> = ids
+            .iter()
+            .map(|id| score_by_id.get(id).copied().unwrap_or(2.0))
             .collect();
-
-        let res_items = run_s1_cpu_batch(engine, &items)?;
-        if res_items.len() != chunk.len() {
-            return None;
-        }
-        for (i, c) in chunk.iter().enumerate() {
-            let ans = res_items.get(i)?.get("answers")?;
-            let z_arr = ans.get("state_z")?.get("z")?.as_array()?;
-            if z_arr.len() < 768 {
-                return None;
+        let max_s = scores.iter().cloned().fold(0.0f64, f64::max);
+        let p_abs = (1.0 - max_s / 4.0).clamp(0.0, 1.0);
+        let w: Vec<f64> = scores.iter().map(|s| (s - max_s).exp()).collect();
+        let sum_w: f64 = w.iter().sum::<f64>().max(1e-12);
+        let mut probs = serde_json::Map::new();
+        let mut best = ("none_of_the_above".to_string(), p_abs);
+        for (id, wi) in ids.iter().zip(&w) {
+            let p = (1.0 - p_abs) * wi / sum_w;
+            if p > best.1 {
+                best = (id.clone(), p);
             }
-            let z: Vec<f32> = z_arr
-                .iter()
-                .take(768)
-                .filter_map(|x| x.as_f64().map(|f| f as f32))
-                .collect();
-            if z.len() < 768 {
-                return None;
-            }
-            let p_base = match target {
-                CalibrateTarget::WorthReading => ans
-                    .get("noul_hit_worth_reading")
-                    .and_then(|w| w.get("probability").or_else(|| w.get("noul")))
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.5),
-                CalibrateTarget::ExtractRelevance => {
-                    let sc = ans
-                        .get("score_extract_relevance")
-                        .and_then(|s| s.get("score"))
-                        .and_then(Value::as_f64)
-                        .unwrap_or(2.0);
-                    (sc / 4.0).clamp(0.02, 0.98)
-                }
-                CalibrateTarget::SetShape => ans
-                    .get("noul_intent_is_set_shaped")
-                    .and_then(|n| n.get("probability").or_else(|| n.get("noul")))
-                    .and_then(Value::as_f64)
-                    .map(|p| p.clamp(0.02, 0.98))
-                    .unwrap_or(0.5),
-                CalibrateTarget::NextStepStop => {
-                    let probs = ans
-                        .get("choice_next_step")
-                        .and_then(|ch| ch.get("probabilities"))
-                        .and_then(Value::as_object);
-                    let p_ans = probs
-                        .and_then(|p| p.get("answer"))
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    let p_stp = probs
-                        .and_then(|p| p.get("stop"))
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    (p_ans + p_stp).clamp(0.02, 0.98)
-                }
-            };
-            let default_group = c.text.lines().next().unwrap_or("").trim().to_lowercase();
-            encoded.push(EncodedCalibrationCase {
-                z,
-                p_base,
-                outcome: c.outcome,
-                weight: c.weight.unwrap_or(1.0),
-                group_id: c
-                    .group_id
-                    .clone()
-                    .or_else(|| (!default_group.is_empty()).then_some(default_group)),
-            });
+            probs.insert(id.clone(), serde_json::json!(p));
         }
+        probs.insert("none_of_the_above".to_string(), serde_json::json!(p_abs));
+        answers.insert(
+                q_key.clone(),
+                serde_json::json!({"type": "choice", "choice": best.0, "probabilities": probs, "confidence": best.1}),
+            );
     }
-
-    Some((encoded, t0.elapsed().as_millis() as u64))
+    serde_json::json!({"model": "reflex-search-0.5.0", "answers": answers, "usage": {"input_tokens": 0, "output_tokens": 0}})
 }

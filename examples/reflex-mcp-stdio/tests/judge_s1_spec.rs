@@ -9,7 +9,7 @@ use reflex_mcp_stdio::schemas::{
 use reflex_mcp_stdio::weights::verify_artifact_dir;
 use std::path::PathBuf;
 
-fn cached_v046_artifact_dir() -> Option<PathBuf> {
+fn cached_d0_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -66,13 +66,13 @@ fn bounds_cpu_gate2_candidates_to_14_web_4_know_12_choice_while_preserving_branc
 }
 
 #[test]
-fn verifies_v046_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring_on_cpu() {
-    let Some(art_dir) = cached_v046_artifact_dir() else {
+fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring_on_cpu() {
+    let Some(art_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    verify_artifact_dir(&art_dir).expect("SHA256 verification of v0.4.6 weights");
+    verify_artifact_dir(&art_dir).expect("SHA256 verification of v0.5.0 weights");
 
-    let engine = S1Engine::load(&art_dir).expect("load S1Engine v0.4.6");
+    let engine = S1Engine::load(&art_dir).expect("load S1Engine v0.5.0");
 
     // 1. Gate 1 fast-path when within ceiling and sharing intent tokens
     let subs_fast = vec![FanoutSubQueryInput {
@@ -254,10 +254,10 @@ fn verifies_v046_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scori
 
 #[test]
 fn exposes_unit_norm_encode_states_z() {
-    let Some(art_dir) = cached_v046_artifact_dir() else {
+    let Some(art_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&art_dir).expect("load S1Engine v0.4.6");
+    let engine = S1Engine::load(&art_dir).expect("load S1Engine v0.5.0");
     let zs = engine.encode_states_z(&[(
         "extracted_doc".to_string(),
         "Intent: Check NCT00974311\nSource: clinicaltrials.gov/study/NCT00974311".to_string(),

@@ -1,4 +1,3 @@
-use crate::adapter::{AdapterPolicyWire, CvCalibrationReport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -467,18 +466,14 @@ pub enum CalibrateDocKind {
     #[default]
     SearchHit,
     ExtractedDoc,
-    EvidencePack,
 }
 
-/// System 1 decision head to calibrate: `"worth_reading"` (full-page fetch utility), `"extract_relevance"` (extracted window acceptance), `"next_step_stop"` (synthesis/escalation stopping threshold), or `"set_shape"` (set-shaped intent detection: answer is an exhaustive set of items or their count).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CalibrateTarget {
     #[default]
     WorthReading,
     ExtractRelevance,
-    NextStepStop,
-    SetShape,
 }
 
 impl CalibrateTarget {
@@ -486,154 +481,39 @@ impl CalibrateTarget {
         match self {
             Self::WorthReading => "worth_reading",
             Self::ExtractRelevance => "extract_relevance",
-            Self::NextStepStop => "next_step_stop",
-            Self::SetShape => "set_shape",
         }
     }
 }
 
-/// Single local outcome case supplied to `you-calibrate`.
+/// Direct supervision for the consolidated checkpoint. No rollout inference.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CalibrateCaseInput {
-    /// System 1 state kind: `"search_hit"` (candidate URL + snippet), `"extracted_doc"` (extracted passage), or `"evidence_pack"` (task + context summary for `next_step_stop` / escalation calibration).
-    #[serde(default)]
-    pub doc_kind: CalibrateDocKind,
-    /// Compact state text (`4..4,000` chars, e.g. `Intent: ...\nSource: ...\nExcerpt: ...`). Zero raw text is stored server-side.
-    pub text: String,
-    /// Verified binary outcome (`true` when reading/escalating/stopping succeeded on the downstream check, `false` otherwise).
-    pub outcome: bool,
-    /// Optional importance weight (`0.1..5.0`, default `1.0`) for stratified or cost-weighted examples.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub weight: Option<f64>,
-    /// Optional task or rollout group identifier so correlated states from the same task stay in the same CV fold.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_id: Option<String>,
-}
-
-/// Structured item kind for Option (B) canonical S1 state formatting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CalibrateStructuredKind {
-    #[default]
-    SearchHit,
-    ExtractedDoc,
-    RoundSummary,
-}
-
-/// Structured canonical item supplied to `you-calibrate` (Option B — formatted into exact S1 state strings server-side).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CalibrateStructuredItemInput {
-    /// Item kind: `"search_hit"` (`worth_reading`), `"extracted_doc"` (`extract_relevance`), or `"round_summary"` (`next_step_stop`).
-    #[serde(default)]
-    pub kind: CalibrateStructuredKind,
-    /// Search or document intent string (`3..1,000` chars).
-    pub intent: String,
-    /// Sub-query string executed for `"search_hit"` items.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sub_query: Option<String>,
-    /// Public URL of the search hit or extracted document.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// Document or search-result title.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    /// Search snippet text for `"search_hit"` items or top-hit summary for `"round_summary"` items.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub snippet: Option<String>,
-    /// Extracted markdown window for `"extracted_doc"` items.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub markdown: Option<String>,
-    /// 1-based native search rank for `"search_hit"` items (default `1`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub native_rank: Option<usize>,
-    /// 1-based round index for `"round_summary"` items (default `1`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub round: Option<usize>,
-    /// Verified binary outcome (`true` when reading/accepting/stopping paid off on the downstream grader).
-    pub outcome: bool,
-    /// Optional importance weight (`0.1..5.0`, default `1.0`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub weight: Option<f64>,
-}
-
-/// Single `you-search` or `you-extract` tool call inside an Option (A) rollout trace.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CalibrateRolloutToolCall {
-    /// Tool name (`"you-search"` or `"you-extract"`).
-    pub tool: String,
-    /// Tool input arguments object (`intent`, `round`, `sub_queries`, `document_intent`, etc.).
-    #[serde(default)]
-    pub arguments: serde_json::Value,
-    /// Tool structured output object (`evidence` for `you-search`, `results` for `you-extract`).
-    #[serde(default)]
-    pub result: serde_json::Value,
-}
-
-/// Completed evaluation rollout supplied to `you-calibrate` (Option A — automatic provenance credit assignment + joint 3-head & policy tuning).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct CalibrateRolloutInput {
-    /// Optional evaluation task identifier (used only for diagnostics; zero data persisted).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub task_id: Option<String>,
-    /// Whether the final rollout output passed your deterministic or blinded rubric grader.
-    pub task_passed: bool,
-    /// Total agent turns consumed during this rollout (`1..64`).
-    pub turns_used: usize,
-    /// Maximum turn cap configured on your harness (default `15`; used to detect turn-cap exhaustion).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_turns: Option<usize>,
-    /// Public URLs cited in the agent's final answer (used for provenance-aware `worth_reading` / `extract_relevance` credit assignment).
-    #[serde(default)]
-    pub cited_urls: Vec<String>,
-    /// Ordered `you-search` and `you-extract` tool calls recorded during this rollout.
-    pub tool_calls: Vec<CalibrateRolloutToolCall>,
-}
-
-/// Input schema for stateless ZDR `you-calibrate`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CalibrateInput {
-    /// Target head when calibrating single-head `cases` (`"worth_reading"` default, `"extract_relevance"`, or `"next_step_stop"`). Ignored when `rollouts` or multi-kind `items` are supplied, which fit all observed heads jointly.
-    #[serde(default)]
     pub target: CalibrateTarget,
-    /// Optional built-in model slug (e.g. `"qwen4-max"`, `"qwen3.8-flash"`, `"mercury-3"`) or signed `rxa1.*` token (from `reflex://adapters/*` or Hugging Face) used as a residual warm-start prior (`5`-fold CV must beat `base_adapter` to graduate).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub base_adapter: Option<String>,
-    /// Alias for `base_adapter` retained for backwards compatibility.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preset_base: Option<String>,
-    /// Optional bounded runtime policy overrides packed alongside the calibrated `int8` head weights.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub policy_overrides: Option<AdapterPolicyWire>,
-    /// Option (A): `10–150` graded development-split rollout traces (`{ task_passed, turns_used, max_turns?, cited_urls?, tool_calls }`) for automatic provenance credit assignment and joint 3-head + policy calibration.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rollouts: Vec<CalibrateRolloutInput>,
-    /// Option (B): `1–300` pre-labeled structured items (`search_hit`, `extracted_doc`, `round_summary`) formatted into canonical S1 states server-side.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<CalibrateStructuredItemInput>,
-    /// Optional pre-formatted local outcome cases (`<= 300` items; prefer `rollouts` or structured `items` to avoid state-template drift).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cases: Vec<CalibrateCaseInput>,
+    pub cases: Vec<GroupedCalibrationCase>,
 }
 
-/// Output schema for stateless ZDR `you-calibrate`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GroupedCalibrationCase {
+    pub doc_kind: CalibrateDocKind,
+    pub text: String,
+    pub outcome: bool,
+    pub group_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CalibrateOutput {
-    /// True only when at least one calibrated head cleared 5-fold CV Brier (`<= -0.002`), overconfidence ECE (`<= 0.08`), and 95% Wilson (`>= 0.52`) gates over `base_adapter` (or universal `v0.4.6`).
+    pub schema_version: String,
+    pub target: String,
     pub graduated: bool,
-    /// Pinned System 1 checkpoint fingerprint bound into the HMAC signature (`"reflex-search-0.4.6:72c58bb0"`).
     pub encoder_fingerprint: String,
-    /// Signing key identifier used for zero-state key rotation checks.
     pub kid: String,
-    /// Primary out-of-fold proper-scoring and Wilson graduation metrics.
-    pub cv_report: CvCalibrationReport,
-    /// Human- and agent-readable summary explaining graduation pass/rejection, trajectory diagnostics, and the active OOD cosine floor.
-    pub blind_spots_summary: String,
-    /// Signed `< 4 KB` `int8`-packed `rxa1.*` token when `graduated === true` (`null` when rejected). Configure once in MCP client header `X-YDC-Adapter` (or `REFLEX_ADAPTER` env on `stdio`).
+    pub cases: usize,
+    pub groups: usize,
     pub adapter_token: Option<String>,
-    /// Signed `rxa1.*` token of `base_adapter` returned when `graduated === false` and a valid `base_adapter` prior was supplied, so callers can safely retain the baseline model adapter.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fallback_adapter_token: Option<String>,
-    /// UTF-8 byte length of `adapter_token` when graduated (`< 4,096` bytes for HTTP/2 HPACK dynamic table indexing).
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub byte_length: Option<usize>,
+    pub cv_report: Option<serde_json::Value>,
 }

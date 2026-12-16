@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
-fn cached_v046_artifact_dir() -> Option<PathBuf> {
+fn cached_d0_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -205,7 +205,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
             ydc_api_key: String::new(),
             search_api_url: format!("{mock_base}/v1/search"),
             extract_api_url: format!("{mock_base}/v1/extract"),
-            client_info: "test-suite/0.4.6".to_string(),
+            client_info: "test-suite/0.5.0".to_string(),
             ..Default::default()
         },
         None,
@@ -249,17 +249,17 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     drop(client);
     let _ = srv_task.await;
 
-    // 2. Authenticated server with live v0.4.6 S1Engine on CPU (or RRF fallback on cold CI)
-    let Some(art_dir) = cached_v046_artifact_dir() else {
+    // 2. Authenticated server with live v0.5.0 S1Engine on CPU (or RRF fallback on cold CI)
+    let Some(art_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.4.6"));
+    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
     let authed_srv = ReflexMcpServer::new(
         ReflexConfig {
             ydc_api_key: "ydc-test-key".to_string(),
             search_api_url: format!("{mock_base}/v1/search"),
             extract_api_url: format!("{mock_base}/v1/extract"),
-            client_info: "test-suite/0.4.6".to_string(),
+            client_info: "test-suite/0.5.0".to_string(),
             ..Default::default()
         },
         Some(engine),
@@ -305,7 +305,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
             .contains(&json!("snb.ch"))
     );
     let meta = search_res.meta.as_ref().expect("_meta");
-    assert_eq!(meta.0["you/reflex"]["schema_version"], json!("0.4.6"));
+    assert_eq!(meta.0["you/reflex"]["schema_version"], json!("0.5.0"));
     assert_eq!(meta.0["you/reflex"]["used_s1"], json!(true));
     assert_eq!(meta.0["you/usage"]["sku"], json!("search"));
     assert_eq!(
@@ -639,7 +639,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
     let (mock_base, _) = spawn_mock_you_api().await;
     let bin_path = env!("CARGO_BIN_EXE_reflex-mcp-stdio");
-    let art_opt = cached_v046_artifact_dir();
+    let art_opt = cached_d0_artifact_dir();
     let expect_s1 = art_opt.is_some();
 
     let transport = TokioChildProcess::new(Command::new(bin_path).configure(|cmd| {
@@ -681,7 +681,7 @@ async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
     assert_ne!(res.is_error, Some(true));
     assert_eq!(
         res.meta.as_ref().unwrap().0["you/reflex"]["schema_version"],
-        json!("0.4.6")
+        json!("0.5.0")
     );
     assert_eq!(
         res.meta.as_ref().unwrap().0["you/reflex"]["used_s1"],

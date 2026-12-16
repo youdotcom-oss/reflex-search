@@ -1,7 +1,7 @@
 //! Mutation-tested S1 admission tests (v0.5.10 follow-up).
 //!
 //! Each test names the core behaviour it guards; deleting/stubbing the corresponding line in
-//! `src/runtime.rs` makes it fail. Requires cached v0.4.7 weights (skips otherwise, like the other
+//! `src/runtime.rs` makes it fail. Requires cached v0.5.0 weights (skips otherwise, like the other
 //! weight-gated integration tests).
 
 use reflex_search::runtime::{
@@ -399,9 +399,9 @@ async fn policy_model_keeps_artifact_ceiling_through_runtime() {
     let mock = spawn_mock(false).await;
 
     for (model, expected) in [
-        ("qwen3.8-flash", 7usize),
-        ("muse-wonder-1.0", 7),
-        ("ergo-1.0", 7),
+        ("qwen3.8-flash", 8usize),
+        ("muse-wonder-1.0", 8),
+        ("ergo-1.0", 8),
         ("deepseek-v4.1-flash", 8),
     ] {
         // S1 on (free permits).

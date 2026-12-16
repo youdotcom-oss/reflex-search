@@ -1,6 +1,7 @@
 //! Stateless ~3-5 KB HMAC-SHA256 `rxa1` adapter codec, OOD-guarded `st.z` shifter,
 //! built-in per-model MCP Resources, and 5-fold CV + 95% Wilson calibrator (1:1 parity with TypeScript).
 
+pub(crate) mod d0;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Mutex, OnceLock};
@@ -16,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::Sha256;
 
-pub const CURRENT_ENCODER_FINGERPRINT: &str = "reflex-search-0.4.6:72c58bb0";
+pub const CURRENT_ENCODER_FINGERPRINT: &str =
+    "d0:ff11bc62d92dbdb7557aee8b2419f9c02b0567734073861b4da5a8424392f78f";
 
 pub fn expected_fingerprint_for_artifact(artifact_cal: Option<&serde_json::Value>) -> &str {
     artifact_cal
@@ -78,6 +80,12 @@ pub struct WireHeadShift {
 /// Bounded policy override fields packed into a calibrated `rxa1.*` adapter token.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AdapterPolicyWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_branch: Option<[u8; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub early_worth_milli: Option<[u16; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_read_cap: Option<u8>,
     /// Maximum parallel sub-queries allowed on `round >= 2` when `perceived_difficulty` is `"hard"` (`4..12`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round2_hard_ceiling: Option<u8>,
@@ -141,6 +149,9 @@ pub struct ParsedHeadShift {
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedAdapterPolicy {
+    pub covered_branch: Option<[u8; 2]>,
+    pub early_worth_milli: Option<[u16; 3]>,
+    pub focused_read_cap: Option<u8>,
     pub round2_hard_ceiling: Option<usize>,
     pub round3_max_extract_urls: Option<usize>,
     pub bm25_secondary_peak_ratio: Option<f64>,
@@ -170,7 +181,10 @@ impl VerifiedReflexAdapter {
     /// overrides (`identity`). The shared `set_shape` detector is intent-level infrastructure
     /// (merged from consensus for every caller) and does not make an adapter non-identity.
     pub fn is_identity(&self) -> bool {
-        self.worth_reading.is_none()
+        self.policy.focused_read_cap.is_none()
+            && self.policy.early_worth_milli.is_none()
+            && self.policy.covered_branch.is_none()
+            && self.worth_reading.is_none()
             && self.extract_relevance.is_none()
             && self.next_step_stop.is_none()
             && self.policy.round2_hard_ceiling.is_none()
@@ -333,7 +347,35 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
         }
     }
     let p = wire.policy.unwrap_or_default();
+    let focused_read_cap = p.focused_read_cap;
+    if let Some(cap) = focused_read_cap {
+        ensure!(
+            wire.encoder_fingerprint.starts_with("d0:") && (1..=2).contains(&cap),
+            "invalid D0 focused read policy"
+        );
+    }
+    let early_worth_milli = p.early_worth_milli;
+    if let Some(cuts) = early_worth_milli {
+        ensure!(
+            wire.encoder_fingerprint.starts_with("d0:")
+                && cuts.iter().all(|v| (350..=850).contains(v))
+                && focused_read_cap.is_none(),
+            "invalid personalized read floors"
+        );
+    }
+    let covered_branch = p.covered_branch;
+    if let Some(modes) = covered_branch {
+        ensure!(
+            wire.encoder_fingerprint.starts_with("d0:")
+                && modes != [0, 0]
+                && modes.iter().all(|v| *v <= 2),
+            "invalid branch policy"
+        );
+    }
     let policy = ParsedAdapterPolicy {
+        covered_branch,
+        early_worth_milli,
+        focused_read_cap,
         round2_hard_ceiling: p.round2_hard_ceiling.map(|v| (v as usize).clamp(4, 12)),
         round3_max_extract_urls: p.round3_max_extract_urls.map(|v| (v as usize).min(3)),
         bm25_secondary_peak_ratio: p.bm25_secondary_peak_ratio.map(|v| v.clamp(0.35, 0.85)),
@@ -513,12 +555,6 @@ pub fn verify_reflex_adapter_token_for_fingerprint(
             reason: "Empty or oversized adapter token".to_string(),
         };
     }
-    let cache_key = format!("{expected_fingerprint}:{active_kid}:{trimmed}");
-    if let Ok(guard) = verified_token_cache().lock()
-        && let Some(hit) = guard.get(&cache_key)
-    {
-        return VerifyAdapterOutcome::Ok(Box::new(hit.clone()));
-    }
     let parts: Vec<&str> = trimmed.split('.').collect();
     if parts.len() != 3 || parts[0] != TOKEN_PREFIX || parts[1].is_empty() || parts[2].is_empty() {
         return VerifyAdapterOutcome::Invalid {
@@ -547,6 +583,12 @@ pub fn verify_reflex_adapter_token_for_fingerprint(
         };
     }
 
+    let cache_key = format!("{expected_fingerprint}:{active_kid}:{trimmed}");
+    if let Ok(guard) = verified_token_cache().lock()
+        && let Some(hit) = guard.get(&cache_key)
+    {
+        return VerifyAdapterOutcome::Ok(Box::new(hit.clone()));
+    }
     let Ok(comp_bytes) = B64_URL.decode(parts[1]) else {
         return VerifyAdapterOutcome::Invalid {
             stale: false,
@@ -658,16 +700,9 @@ pub fn is_set_shaped(
     set_shape_probability(p_base, state_z, adapter).map(|p| p >= threshold)
 }
 
-const DEFAULT_V046_R1_SUFFICIENT_W_I8: &str = "8t8FJBTtOd0ZFgcR0ia28egQJesg8wnQqwsc/Srs/iYsD7kAJf0NChWiGQv9Pc/oB/wsDAgFMtSBAtkY79DeD+MwFtoh1iUBJAcULeLbOvYXBejgHtn6DfUF9iESEwXu7iMd4iYoxyYNth/3HvPu+s3sIQ0P/PctAQfVtNsh88Xj7P/d5E0sxgnrL/7yOizl9zvICgUE+d0cAv7IuQ/jwigt9gT3DvsUOwnczvTUB0otygnN/iTIERDbVBzFLPYI6ADd/hYFKvkI3ffaOiz4GSPY3PwzAOkFN+3FCSDj/PgQ7gYQ9jnu/eg/4Tc1++385vzgZN09wyIcF+LDwRI+Qd7KAvwUDhYqQxfmCfbnJugf9hAMH/MbQP3m/BjiPAIKEuzwIur87A0tLu+T1wP95e/fIUjb/xj4AxERNO4pDQTgBOfUBSkiBhUJDQr1+CECNyIM5w3mLAshIB4MIQQxMvngIBkH/CD87xcK/fEgEwwDPs0yAyvx4hxB5PobIdoR5ucr+tjV/e8k3RUi/eEI990gBC7rCQLi68gwwtH72A0OGgXpyATxCf8e+QL9EMk4DFMgyCIo3fv/D+7RKSs258kAQu3lACMa7ij79g7E7xfbE/7yRP3Z2RsMHxb45u0F8hsUChPf7w3t6OERJirm+vv3E9oUC8sbDSct5/Lj7QvxBPcE4d8jCQb5AAYWCAz4/wbA7gUNA/Lu7Bff/QMoDPsHRfzwBhrx/Bn/MvktMc0I/fz+4voeFen3r+gNsSIIFfkH5A7rM8H2Ag4I5vjq+/v90g/8B+MGBxst3Q3mGgAm8ukC/PrqB/wZ77rt2Ab94w3k1SIb1BEPFukE8CEfDCT+O+ACCAfiAh0EIMsb7+QO6foU0xv32gjuDwog1A/mvh33/98D/fngKzLI/dseBw/95v0g38McDRUrE/DtNtQX9/MJ6QgaOA7xMgoj/fL84gEBHhjmAcUF/PHq/fcb0AgAB+gO5CYUA/ASEfPxChEA+AT0EizeBOgn+uHvBCUH";
-const DEFAULT_V046_R1_SUFFICIENT_SCALE: f64 = 0.011735;
-const DEFAULT_V046_R1_SUFFICIENT_BIAS: f64 = 0.96504;
-
 /// Calibrated Round-1 `P(highlights_sufficient | summary_z)` (`0..1`) over the `768`-d Gate-2
 /// summary embedding (`0.0 ms` extra encoder latency).
 ///
-/// Honors `calibration.json["r1_highlights_sufficient"]` when present (or `false` to disable),
-/// falling back to the Discovery-fitted `v0.4.6` `int8` probe when `encoder_fingerprint` matches
-/// [`CURRENT_ENCODER_FINGERPRINT`].
 pub fn r1_highlights_sufficient_prob(
     state_z: Option<&[f32]>,
     artifact_cal: Option<&serde_json::Value>,
@@ -698,21 +733,7 @@ pub fn r1_highlights_sufficient_prob(
         return Some(1.0 / (1.0 + (-logit).exp()));
     }
 
-    if expected_fingerprint_for_artifact(artifact_cal) != CURRENT_ENCODER_FINGERPRINT {
-        return None;
-    }
-
-    static DEFAULT_WEIGHTS: OnceLock<Vec<f32>> = OnceLock::new();
-    let w = DEFAULT_WEIGHTS.get_or_init(|| {
-        decode_int8_vec(
-            DEFAULT_V046_R1_SUFFICIENT_W_I8,
-            DEFAULT_V046_R1_SUFFICIENT_SCALE,
-            STATE_DIM,
-        )
-        .expect("valid embedded v0.4.6 r1_highlights_sufficient int8 probe")
-    });
-    let logit = (dot768(w, z) + DEFAULT_V046_R1_SUFFICIENT_BIAS).clamp(-14.0, 14.0);
-    Some(1.0 / (1.0 + (-logit).exp()))
+    None
 }
 
 pub fn apply_adapter_prob_shift(
@@ -749,103 +770,103 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         slug: "mercury-3",
         display_name: "Mercury 3",
         aliases: &["inception/mercury-3"],
-        summary: "Mercury 3 profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "mercury-3: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "muse-wonder-1.0",
         display_name: "Muse Wonder 1.0",
         aliases: &["muse-wonder", "meta/muse-wonder"],
-        summary: "Muse Wonder 1.0 profile with bounded Round-2+ fan-out and broad-research taper in calibration.json.",
+        summary: "muse-wonder-1.0: D0 identity.",
     },
     ModelCatalogEntry {
         slug: "muse-ember-1.0",
         display_name: "Muse Ember 1.0",
         aliases: &["muse-ember", "meta/muse-ember"],
-        summary: "Muse Ember 1.0 profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "muse-ember-1.0: D0 identity.",
     },
     ModelCatalogEntry {
         slug: "muse-spark-1.3",
         display_name: "Muse Spark 1.3",
         aliases: &["muse-spark", "meta/muse-spark-1.3"],
-        summary: "Muse Spark 1.3 profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "muse-spark-1.3: D0 identity.",
     },
     ModelCatalogEntry {
         slug: "deepseek-v4.1-flash",
         display_name: "DeepSeek V4.1 Flash",
         aliases: &["deepseek/deepseek-v4.1-flash"],
-        summary: "DeepSeek V4.1 Flash profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "deepseek-v4.1-flash: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "deepseek-v4-pro",
         display_name: "DeepSeek V4 Pro",
         aliases: &["deepseek/deepseek-v4-pro"],
-        summary: "DeepSeek V4 Pro profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "deepseek-v4-pro: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen4-max",
         display_name: "Qwen4 Max",
         aliases: &["qwen/qwen4-max"],
-        summary: "Qwen4 Max profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "qwen4-max: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen3.8-max",
         display_name: "Qwen3.8 Max",
         aliases: &["qwen/qwen3.8-max-0902"],
-        summary: "Qwen3.8 Max profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "qwen3.8-max: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen3.8-flash",
         display_name: "Qwen3.8 Flash",
         aliases: &["qwen/qwen3.8-flash", "qwen3.8-27b"],
-        summary: "Qwen3.8 Flash profile with calibrated int8 worth_reading/extract_relevance shifts and bounded fan-out in calibration.json.",
+        summary: "qwen3.8-flash: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "kimi-k3.1-pro",
         display_name: "Kimi K3.1 Pro",
         aliases: &["moonshotai/kimi-k3.1-pro"],
-        summary: "Kimi K3.1 Pro profile with calibrated int8 extract_relevance shift and Round-2+ fan-out bounds in calibration.json.",
+        summary: "kimi-k3.1-pro: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "kimi-k3",
         display_name: "Kimi K3",
         aliases: &["moonshotai/kimi-k3"],
-        summary: "Kimi K3 profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "kimi-k3: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.4",
         display_name: "GLM 5.4",
         aliases: &["z-ai/glm-5.4"],
-        summary: "GLM 5.4 profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "glm-5.4: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.3",
         display_name: "GLM 5.3",
         aliases: &["z-ai/glm-5.3"],
-        summary: "GLM 5.3 profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "glm-5.3: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.3-flash",
         display_name: "GLM 5.3 Flash",
         aliases: &["z-ai/glm-5.3-flash"],
-        summary: "GLM 5.3 Flash profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "glm-5.3-flash: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "beam-501b-a23b",
         display_name: "Beam 501B-A23B",
         aliases: &["reflection/beam-1.0-501b-a23b"],
-        summary: "Beam 501B-A23B profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "beam-501b-a23b: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "minimax-m3",
         display_name: "MiniMax M3",
         aliases: &["minimax/minimax-m3"],
-        summary: "MiniMax M3 pro-read profile with calibrated int8 worth_reading shift and extract floor in calibration.json.",
+        summary: "minimax-m3: D0 caller preset.",
     },
     ModelCatalogEntry {
         slug: "gpt-oss-120b",
         display_name: "GPT-OSS 120B",
         aliases: &["openai/gpt-oss-120b"],
-        summary: "GPT-OSS 120B profile (served on unshifted v0.4.6 decision heads by default).",
+        summary: "gpt-oss-120b: D0 identity.",
     },
 ];
 
@@ -899,6 +920,9 @@ pub fn resolve_builtin_preset(slug_or_alias: &str) -> Option<VerifiedReflexAdapt
 
 pub fn parse_wire_payload_value(val: &serde_json::Value) -> Option<VerifiedReflexAdapter> {
     let wire: ReflexAdapterWirePayload = serde_json::from_value(val.clone()).ok()?;
+    if wire.encoder_fingerprint != CURRENT_ENCODER_FINGERPRINT {
+        return None;
+    }
     parse_wire_payload(wire).ok()
 }
 
@@ -995,7 +1019,7 @@ pub fn resolve_inbound_reflex_adapter_with_artifact(
     secret: &str,
     active_kid: &str,
 ) -> ResolvedInboundAdapter {
-    let expected_fp = expected_fingerprint_for_artifact(artifact_cal);
+    let expected_fp = CURRENT_ENCODER_FINGERPRINT;
     let candidate = env_token
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1010,7 +1034,7 @@ pub fn resolve_inbound_reflex_adapter_with_artifact(
                 expected_fp,
             ) {
                 VerifyAdapterOutcome::Ok(ad) => ResolvedInboundAdapter {
-                    adapter: Some(*ad),
+                    adapter: Some(with_consensus_set_shape(*ad, artifact_cal)),
                     explicit: true,
                     stale: false,
                     warning: None,
@@ -1045,11 +1069,10 @@ pub fn resolve_inbound_reflex_adapter_with_artifact(
         };
     }
 
-    let model_or_preset = caller_model
+    let model_or_preset = env_preset
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or_else(|| env_preset.map(str::trim).filter(|s| !s.is_empty()));
-
+        .or_else(|| caller_model.map(str::trim).filter(|s| !s.is_empty()));
     if let Some(preset_str) = model_or_preset {
         if let Some(by_preset) = resolve_artifact_model_adapter(artifact_cal, preset_str)
             .or_else(|| resolve_builtin_preset(preset_str))
@@ -1126,7 +1149,15 @@ pub fn read_reflex_adapter_resource_with_artifact(
     secret: &str,
     kid: &str,
 ) -> Option<(String, &'static str, String)> {
-    let active_fp = expected_fingerprint_for_artifact(artifact_cal);
+    let active_fp = CURRENT_ENCODER_FINGERPRINT;
+    if artifact_cal.is_some_and(|cal| {
+        cal["encoder_fingerprint"] != active_fp
+            || cal["model_adapters"]
+                .as_object()
+                .is_some_and(|m| m.values().any(|w| w["encoder_fingerprint"] != active_fp))
+    }) {
+        return None;
+    }
     let art_models = artifact_cal
         .and_then(|c| c.get("model_adapters"))
         .and_then(serde_json::Value::as_object);
@@ -1184,7 +1215,7 @@ pub fn read_reflex_adapter_resource_with_artifact(
             "slug": "identity",
             "display_name": "Identity (Unshifted Default Reflex Heads)",
             "aliases": ["identity"],
-            "summary": "Pure pass-through to the default v0.4.6 Reflex decision heads and harness (zero probability shift, zero policy overrides; default for unknown models).",
+            "summary": "Pure pass-through to the default D0 Reflex decision heads and harness (zero probability shift, zero policy overrides; default for unknown models).",
             "identity": true,
             "encoder_fingerprint": active_fp,
             "kid": kid,
@@ -1255,13 +1286,7 @@ fn dot768_f64(a: &[f64], b: &[f32]) -> f64 {
         .sum()
 }
 
-struct DirectionalResidualFit {
-    w: Vec<f32>,
-    nuis_b: f64,
-    null_b: f64,
-}
-
-fn fit_directional_logistic_residual(train: &[&EncodedCalibrationCase]) -> DirectionalResidualFit {
+fn fit_directional_logistic_residual(train: &[&EncodedCalibrationCase]) -> Vec<f32> {
     let mut w = vec![0.0f32; STATE_DIM];
     let n = train.len().max(1) as f64;
     let lambda_b = 1.5f64;
@@ -1347,54 +1372,7 @@ fn fit_directional_logistic_residual(train: &[&EncodedCalibrationCase]) -> Direc
         }
         lr *= 0.965;
     }
-    DirectionalResidualFit {
-        w: clamp_vec_norm(w, 0.90),
-        nuis_b,
-        null_b,
-    }
-}
-
-fn fit_ridge_logistic_residual(train: &[&EncodedCalibrationCase]) -> (Vec<f32>, f64, f64) {
-    let fit = fit_directional_logistic_residual(train);
-    (fit.w, 0.0, 1.0)
-}
-
-fn compute_overconfidence_ece10(probs: &[f64], outcomes: &[bool]) -> f64 {
-    if probs.is_empty() {
-        return 0.0;
-    }
-    let mut idx: Vec<usize> = (0..probs.len()).collect();
-    idx.sort_by(|&a, &b| {
-        probs[a]
-            .partial_cmp(&probs[b])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    let bins = probs.len().min(10);
-    let mut over_ece = 0.0f64;
-    for b in 0..bins {
-        let lo = (b * idx.len()) / bins;
-        let hi = ((b + 1) * idx.len()) / bins;
-        if hi <= lo {
-            continue;
-        }
-        let mut sum_p = 0.0f64;
-        let mut sum_y = 0.0f64;
-        for &ii in &idx[lo..hi] {
-            sum_p += probs[ii];
-            sum_y += if outcomes[ii] { 1.0 } else { 0.0 };
-        }
-        let cnt = (hi - lo) as f64;
-        let mean_p = sum_p / cnt;
-        let mean_y = sum_y / cnt;
-        let same_side = (mean_p - 0.5) * (mean_y - 0.5) >= 0.0;
-        let err = if same_side {
-            ((mean_p - 0.5).abs() - (mean_y - 0.5).abs()).max(0.0)
-        } else {
-            (mean_p - mean_y).abs()
-        };
-        over_ece += (cnt / (idx.len() as f64)) * err;
-    }
-    over_ece
+    clamp_vec_norm(w, 0.90)
 }
 
 fn wilson_lower_bound_95(wins: usize, total: usize) -> f64 {
@@ -1409,489 +1387,6 @@ fn wilson_lower_bound_95(wins: usize, total: usize) -> f64 {
     let center = phat + z2 / (2.0 * n);
     let rad = z * ((phat * (1.0 - phat) + z2 / (4.0 * n)) / n).sqrt();
     ((center - rad) / denom).max(0.0)
-}
-
-fn compute_unit_centroids(cases: &[EncodedCalibrationCase], k_max: usize) -> (Vec<Vec<f32>>, f64) {
-    if cases.is_empty() {
-        return (Vec::new(), 0.0);
-    }
-    let k = (cases.len() / 20).clamp(1, k_max);
-    let mut centroids = Vec::with_capacity(k);
-    for c in 0..k {
-        let mut accum = vec![0.0f32; STATE_DIM];
-        let mut i = c;
-        while i < cases.len() {
-            for (acc_v, &zv) in accum.iter_mut().zip(&cases[i].z) {
-                *acc_v += zv;
-            }
-            i += k;
-        }
-        let sq: f64 = accum.iter().map(|&v| (v as f64) * (v as f64)).sum();
-        let inv = if sq > 0.0 { 1.0 / sq.sqrt() } else { 0.0 };
-        for v in &mut accum {
-            *v = ((*v as f64) * inv) as f32;
-        }
-        centroids.push(accum);
-    }
-    let mut sims: Vec<f64> = cases
-        .iter()
-        .map(|c| {
-            centroids
-                .iter()
-                .map(|ctr| dot768(ctr, &c.z))
-                .fold(f64::NEG_INFINITY, f64::max)
-        })
-        .collect();
-    sims.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let q05 = sims
-        .get(((sims.len() as f64) * 0.05).floor() as usize)
-        .copied()
-        .unwrap_or(0.35);
-    (centroids, (q05 - 0.05).clamp(0.25, 0.85))
-}
-
-/// Cross-validation report emitted by `you-calibrate`.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct CvCalibrationReport {
-    /// Total outcome cases evaluated across 5 stratified folds.
-    pub cases: usize,
-    /// Number of stratified cross-validation folds (`5`).
-    pub folds: usize,
-    /// Out-of-fold Binary Brier loss of the universal `v0.4.6` base head.
-    pub brier_base: f64,
-    /// Out-of-fold Binary Brier loss of the L2-regularized adapted head.
-    pub brier_adapted: f64,
-    /// Out-of-fold Brier change (`brier_adapted - brier_base`; must be `<= -0.003` to graduate).
-    pub brier_delta: f64,
-    /// Out-of-fold 10-bin overconfidence Expected Calibration Error (must be `<= 0.08` to graduate).
-    pub ece_adapted: f64,
-    /// Fraction (`0..1`) of decisive out-of-fold cases where the adapter reduced squared error.
-    pub improved_row_share: f64,
-    /// One-sided 95% Wilson lower confidence bound on `improved_row_share` (must be `>= 0.52` to graduate).
-    pub wilson_lower_95: f64,
-}
-
-pub struct FitCalibrationResult {
-    pub graduated: bool,
-    pub cv_report: CvCalibrationReport,
-    pub blind_spots_summary: String,
-    pub adapter_token: Option<String>,
-}
-
-pub fn fit_calibrated_adapter_from_cases(
-    target: &str,
-    cases: &[EncodedCalibrationCase],
-    preset_base: Option<&str>,
-    policy_overrides: Option<&AdapterPolicyWire>,
-    min_cases: usize,
-    secret: &str,
-    kid: &str,
-) -> Result<FitCalibrationResult> {
-    fit_calibrated_adapter_from_cases_with_artifact(
-        None,
-        target,
-        cases,
-        preset_base,
-        policy_overrides,
-        min_cases,
-        secret,
-        kid,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fit_calibrated_adapter_from_cases_with_artifact(
-    artifact_cal: Option<&serde_json::Value>,
-    target: &str,
-    cases: &[EncodedCalibrationCase],
-    preset_base: Option<&str>,
-    policy_overrides: Option<&AdapterPolicyWire>,
-    min_cases: usize,
-    secret: &str,
-    kid: &str,
-) -> Result<FitCalibrationResult> {
-    let n = cases.len();
-    if n < min_cases {
-        return Ok(FitCalibrationResult {
-            graduated: false,
-            cv_report: CvCalibrationReport {
-                cases: n,
-                folds: 5,
-                brier_base: 0.0,
-                brier_adapted: 0.0,
-                brier_delta: 0.0,
-                ece_adapted: 0.0,
-                improved_row_share: 0.0,
-                wilson_lower_95: 0.0,
-            },
-            blind_spots_summary: format!(
-                "Insufficient outcome cases ({n} < {min_cases} minimum required for 5-fold graduation)."
-            ),
-            adapter_token: None,
-        });
-    }
-
-    let (base_preset, _) =
-        resolve_base_adapter_prior_with_artifact(artifact_cal, preset_base, secret, kid);
-    let prior_head = base_preset.as_ref().and_then(|p| match target {
-        "worth_reading" => p.worth_reading.as_ref(),
-        "extract_relevance" => p.extract_relevance.as_ref(),
-        "next_step_stop" => p.next_step_stop.as_ref(),
-        "set_shape" => p.set_shape.as_ref(),
-        _ => None,
-    });
-    let eval_cases: std::borrow::Cow<'_, [EncodedCalibrationCase]> = if prior_head.is_some() {
-        std::borrow::Cow::Owned(shift_cases_with_prior(
-            cases,
-            base_preset.as_ref(),
-            prior_head,
-        ))
-    } else {
-        std::borrow::Cow::Borrowed(cases)
-    };
-    let cases = eval_cases.as_ref();
-
-    let mut pos_idx = Vec::new();
-    let mut neg_idx = Vec::new();
-    for (i, c) in cases.iter().enumerate() {
-        if c.outcome {
-            pos_idx.push(i);
-        } else {
-            neg_idx.push(i);
-        }
-    }
-    let fold_of = assign_group_stratified_folds(cases, &pos_idx, &neg_idx);
-
-    let mut oof_null_probs = vec![0.5f64; n];
-    let mut oof_probs = vec![0.5f64; n];
-    for f in 0..5 {
-        let mut tr = Vec::new();
-        let mut va_idx = Vec::new();
-        for i in 0..n {
-            if fold_of[i] == f {
-                va_idx.push(i);
-            } else {
-                tr.push(&cases[i]);
-            }
-        }
-        let fit = fit_directional_logistic_residual(&tr);
-        for vi in va_idx {
-            let c = &cases[vi];
-            let p = c.p_base.clamp(1e-5, 1.0 - 1e-5);
-            let base_l = (p / (1.0 - p)).ln();
-            let null_l = (base_l + fit.null_b).clamp(-12.0, 12.0);
-            let adapt_l = (base_l + fit.nuis_b + dot768(&fit.w, &c.z)).clamp(-12.0, 12.0);
-            oof_null_probs[vi] = 1.0 / (1.0 + (-null_l).exp());
-            oof_probs[vi] = 1.0 / (1.0 + (-adapt_l).exp());
-        }
-    }
-
-    let mut brier_base_sum = 0.0f64;
-    let mut brier_adapt_sum = 0.0f64;
-    let mut improved_wins = 0usize;
-    let mut decisive_count = 0usize;
-    let outcomes: Vec<bool> = cases.iter().map(|c| c.outcome).collect();
-
-    for i in 0..n {
-        let y = if outcomes[i] { 1.0 } else { 0.0 };
-        let b_base = (oof_null_probs[i] - y).powi(2);
-        let b_adapt = (oof_probs[i] - y).powi(2);
-        brier_base_sum += b_base;
-        brier_adapt_sum += b_adapt;
-        if (b_base - b_adapt).abs() > 1e-4 {
-            decisive_count += 1;
-            if b_adapt < b_base {
-                improved_wins += 1;
-            }
-        }
-    }
-
-    let brier_base = brier_base_sum / (n as f64);
-    let brier_adapted = brier_adapt_sum / (n as f64);
-    let brier_delta = brier_adapted - brier_base;
-    let ece_adapted = compute_overconfidence_ece10(&oof_probs, &outcomes);
-    let improved_row_share = if decisive_count > 0 {
-        (improved_wins as f64) / (decisive_count as f64)
-    } else {
-        0.0
-    };
-    let wilson_lower_95 = wilson_lower_bound_95(improved_wins, decisive_count.max(1));
-
-    let round5 = |v: f64| (v * 100000.0).round() / 100000.0;
-    let round4 = |v: f64| (v * 10000.0).round() / 10000.0;
-    let cv_report = CvCalibrationReport {
-        cases: n,
-        folds: 5,
-        brier_base: round5(brier_base),
-        brier_adapted: round5(brier_adapted),
-        brier_delta: round5(brier_delta),
-        ece_adapted: round5(ece_adapted),
-        improved_row_share: round4(improved_row_share),
-        wilson_lower_95: round4(wilson_lower_95),
-    };
-
-    let graduated = brier_delta <= -0.002 && ece_adapted <= 0.08 && wilson_lower_95 >= 0.52;
-    if !graduated {
-        let summary = if brier_delta > -0.002 {
-            "5-fold CV directional resolution did not beat universal v0.4.6 base heads by >= 0.002; retain universal base heads or collect clearer outcome signal.".to_string()
-        } else {
-            format!(
-                "5-fold CV Wilson 95% lower bound ({wilson_lower_95:.3}) or ECE ({ece_adapted:.3}) missed graduation threshold."
-            )
-        };
-        return Ok(FitCalibrationResult {
-            graduated: false,
-            cv_report,
-            blind_spots_summary: summary,
-            adapter_token: None,
-        });
-    }
-
-    let all_refs: Vec<&EncodedCalibrationCase> = cases.iter().collect();
-    let (full_w, full_db, full_t) = fit_ridge_logistic_residual(&all_refs);
-    let (centroids, nn_floor) = compute_unit_centroids(cases, 1);
-    let head_wire = if prior_head.is_some() {
-        compose_prior_and_residual(prior_head, &full_w, full_db, full_t)
-    } else {
-        let (q_i8, q_scale) = encode_int8_vec(&full_w);
-        WireHeadShift {
-            delta_b: Some(round5(full_db)),
-            temp_scale: Some(round4(full_t)),
-            w_f16: None,
-            q_i8: Some(q_i8),
-            q_scale: Some(q_scale),
-        }
-    };
-
-    let mut merged_pol = AdapterPolicyWire {
-        round2_hard_ceiling: base_preset
-            .as_ref()
-            .and_then(|b| b.policy.round2_hard_ceiling.map(|v| v as u8)),
-        round3_max_extract_urls: base_preset
-            .as_ref()
-            .and_then(|b| b.policy.round3_max_extract_urls.map(|v| v as u8)),
-        bm25_secondary_peak_ratio: base_preset
-            .as_ref()
-            .and_then(|b| b.policy.bm25_secondary_peak_ratio),
-        bare_root_min_score: base_preset
-            .as_ref()
-            .and_then(|b| b.policy.bare_root_min_score),
-        doc_meets_intent_floor: base_preset
-            .as_ref()
-            .and_then(|b| b.policy.doc_meets_intent_floor),
-        min_answer_round: base_preset.as_ref().and_then(|b| b.policy.min_answer_round),
-        broad_taper_round: base_preset
-            .as_ref()
-            .and_then(|b| b.policy.broad_taper_round),
-        r1_highlight_floor: base_preset
-            .as_ref()
-            .and_then(|b| b.policy.r1_highlight_floor),
-    };
-    if let Some(ov) = policy_overrides {
-        if ov.round2_hard_ceiling.is_some() {
-            merged_pol.round2_hard_ceiling = ov.round2_hard_ceiling;
-        }
-        if ov.round3_max_extract_urls.is_some() {
-            merged_pol.round3_max_extract_urls = ov.round3_max_extract_urls;
-        }
-        if ov.bm25_secondary_peak_ratio.is_some() {
-            merged_pol.bm25_secondary_peak_ratio = ov.bm25_secondary_peak_ratio;
-        }
-        if ov.bare_root_min_score.is_some() {
-            merged_pol.bare_root_min_score = ov.bare_root_min_score;
-        }
-        if ov.doc_meets_intent_floor.is_some() {
-            merged_pol.doc_meets_intent_floor = ov.doc_meets_intent_floor;
-        }
-        if ov.min_answer_round.is_some() {
-            merged_pol.min_answer_round = ov.min_answer_round;
-        }
-        if ov.broad_taper_round.is_some() {
-            merged_pol.broad_taper_round = ov.broad_taper_round;
-        }
-        if ov.r1_highlight_floor.is_some() {
-            merged_pol.r1_highlight_floor = ov.r1_highlight_floor;
-        }
-    }
-
-    let has_pol = merged_pol.round2_hard_ceiling.is_some()
-        || merged_pol.round3_max_extract_urls.is_some()
-        || merged_pol.bm25_secondary_peak_ratio.is_some()
-        || merged_pol.bare_root_min_score.is_some()
-        || merged_pol.doc_meets_intent_floor.is_some()
-        || merged_pol.min_answer_round.is_some()
-        || merged_pol.broad_taper_round.is_some()
-        || merged_pol.r1_highlight_floor.is_some();
-
-    let slug = match base_preset
-        .as_ref()
-        .map(|b| b.preset_slug.as_str())
-        .or(preset_base)
-    {
-        Some(pb) if !pb.trim().is_empty() => format!("{}+calibrated", pb.trim()),
-        _ => "calibrated".to_string(),
-    };
-
-    let active_fp = expected_fingerprint_for_artifact(artifact_cal);
-    let wire = ReflexAdapterWirePayload {
-        v: 1,
-        encoder_fingerprint: active_fp.to_string(),
-        kid: kid.to_string(),
-        preset_slug: Some(slug),
-        nn_floor: Some(round4(nn_floor)),
-        centroids_f16: None,
-        centroids_i8: Some(
-            centroids
-                .iter()
-                .map(|c| {
-                    let (cq, cs) = encode_int8_vec(c);
-                    QuantizedVecWire {
-                        q_i8: cq,
-                        scale: cs,
-                    }
-                })
-                .collect(),
-        ),
-        worth_reading: (target == "worth_reading").then(|| head_wire.clone()),
-        extract_relevance: (target == "extract_relevance").then(|| head_wire.clone()),
-        next_step_stop: (target == "next_step_stop").then_some(head_wire.clone()),
-        set_shape: (target == "set_shape").then_some(head_wire),
-        policy: has_pol.then_some(merged_pol),
-    };
-    let token = sign_reflex_adapter_token(&wire, secret)?;
-
-    Ok(FitCalibrationResult {
-        graduated: true,
-        cv_report,
-        blind_spots_summary: format!(
-            "Graduated on {n} cases ({} positive / {} negative); OOD fallback active below cosine {nn_floor:.2}.",
-            pos_idx.len(),
-            neg_idx.len()
-        ),
-        adapter_token: Some(token),
-    })
-}
-
-pub fn resolve_base_adapter_prior(
-    base_adapter: Option<&str>,
-    secret: &str,
-    kid: &str,
-) -> (Option<VerifiedReflexAdapter>, Option<String>) {
-    resolve_base_adapter_prior_with_artifact(None, base_adapter, secret, kid)
-}
-
-pub fn resolve_base_adapter_prior_with_artifact(
-    artifact_cal: Option<&serde_json::Value>,
-    base_adapter: Option<&str>,
-    secret: &str,
-    kid: &str,
-) -> (Option<VerifiedReflexAdapter>, Option<String>) {
-    let Some(raw) = base_adapter.map(str::trim).filter(|s| !s.is_empty()) else {
-        return (None, None);
-    };
-    let expected_fp = expected_fingerprint_for_artifact(artifact_cal);
-    if raw.eq_ignore_ascii_case("identity") {
-        let w = make_identity_wire("identity", expected_fp, kid);
-        let tok = sign_reflex_adapter_token(&w, secret).ok();
-        let parsed = parse_wire_payload(w).ok();
-        return (parsed, tok);
-    }
-    if raw.starts_with("rxa1.") {
-        if let VerifyAdapterOutcome::Ok(ver) =
-            verify_reflex_adapter_token_for_fingerprint(raw, secret, kid, expected_fp)
-        {
-            return (Some(*ver), Some(raw.to_string()));
-        }
-        return (None, None);
-    }
-    if let Some(cal) = artifact_cal
-        && let Some(map) = cal
-            .get("model_adapters")
-            .and_then(serde_json::Value::as_object)
-    {
-        let canonical = find_preset(raw).map_or(raw, |p| p.slug);
-        if let Some(val) = map
-            .get(canonical)
-            .or_else(|| map.get(&raw.to_ascii_lowercase()))
-            && let Ok(mut wire) = serde_json::from_value::<ReflexAdapterWirePayload>(val.clone())
-        {
-            wire.kid = kid.to_string();
-            wire.encoder_fingerprint = expected_fp.to_string();
-            let tok = sign_reflex_adapter_token(&wire, secret).ok();
-            let parsed = parse_wire_payload(wire).ok();
-            if parsed.is_some() {
-                return (parsed, tok);
-            }
-        }
-    }
-    if let Some(p) = find_preset(raw) {
-        let mut w = preset_to_wire(p, kid);
-        w.encoder_fingerprint = expected_fp.to_string();
-        let tok = sign_reflex_adapter_token(&w, secret).ok();
-        let parsed = parse_wire_payload(w).ok();
-        return (parsed, tok);
-    }
-    (None, None)
-}
-
-pub fn parsed_shift_to_wire(shift: &ParsedHeadShift) -> WireHeadShift {
-    let round5 = |v: f64| (v * 100000.0).round() / 100000.0;
-    let round4 = |v: f64| (v * 10000.0).round() / 10000.0;
-    let (q_i8, q_scale) = match &shift.w {
-        Some(w) => {
-            let (q, s) = encode_int8_vec(w);
-            (Some(q), Some(s))
-        }
-        None => (None, None),
-    };
-    WireHeadShift {
-        delta_b: Some(round5(shift.delta_b)),
-        temp_scale: Some(round4(shift.temp_scale)),
-        w_f16: None,
-        q_i8,
-        q_scale,
-    }
-}
-
-pub fn compose_prior_and_residual(
-    prior: Option<&ParsedHeadShift>,
-    res_w: &[f32],
-    res_db: f64,
-    _res_t: f64,
-) -> WireHeadShift {
-    let round5 = |v: f64| (v * 100000.0).round() / 100000.0;
-    let mut combined_w = res_w.to_vec();
-    if let Some(pw) = prior.and_then(|p| p.w.as_ref()) {
-        for (cw, &pv) in combined_w.iter_mut().zip(pw) {
-            *cw += pv;
-        }
-    }
-    let clamped_w = clamp_vec_norm(combined_w, 1.25);
-    let (q_i8, q_scale) = encode_int8_vec(&clamped_w);
-    WireHeadShift {
-        delta_b: Some(round5(res_db.clamp(-0.08, 0.08))),
-        temp_scale: Some(1.0),
-        w_f16: None,
-        q_i8: Some(q_i8),
-        q_scale: Some(q_scale),
-    }
-}
-
-pub fn shift_cases_with_prior(
-    cases: &[EncodedCalibrationCase],
-    prior_adapter: Option<&VerifiedReflexAdapter>,
-    prior_head: Option<&ParsedHeadShift>,
-) -> Vec<EncodedCalibrationCase> {
-    cases
-        .iter()
-        .map(|c| EncodedCalibrationCase {
-            z: c.z.clone(),
-            p_base: apply_adapter_prob_shift(c.p_base, Some(&c.z), prior_head, prior_adapter),
-            outcome: c.outcome,
-            weight: c.weight,
-            group_id: c.group_id.clone(),
-        })
-        .collect()
 }
 
 fn assign_group_stratified_folds(
@@ -1942,265 +1437,4 @@ fn assign_group_stratified_folds(
         fold_of[i] = r % 5;
     }
     fold_of
-}
-
-pub struct JointFitOutcome {
-    pub graduated: bool,
-    pub cv_report: CvCalibrationReport,
-    pub blind_spots_summary: String,
-    pub adapter_token: Option<String>,
-    pub fallback_adapter_token: Option<String>,
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fit_joint_calibrated_adapter(
-    worth_cases: &[EncodedCalibrationCase],
-    extract_cases: &[EncodedCalibrationCase],
-    stop_cases: &[EncodedCalibrationCase],
-    base_adapter_raw: Option<&str>,
-    inferred_policy: Option<&AdapterPolicyWire>,
-    explicit_policy: Option<&AdapterPolicyWire>,
-    min_cases: usize,
-    secret: &str,
-    kid: &str,
-) -> Result<JointFitOutcome> {
-    fit_joint_calibrated_adapter_with_artifact(
-        None,
-        worth_cases,
-        extract_cases,
-        stop_cases,
-        base_adapter_raw,
-        inferred_policy,
-        explicit_policy,
-        min_cases,
-        secret,
-        kid,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn fit_joint_calibrated_adapter_with_artifact(
-    artifact_cal: Option<&serde_json::Value>,
-    worth_cases: &[EncodedCalibrationCase],
-    extract_cases: &[EncodedCalibrationCase],
-    stop_cases: &[EncodedCalibrationCase],
-    base_adapter_raw: Option<&str>,
-    inferred_policy: Option<&AdapterPolicyWire>,
-    explicit_policy: Option<&AdapterPolicyWire>,
-    min_cases: usize,
-    secret: &str,
-    kid: &str,
-) -> Result<JointFitOutcome> {
-    let round4 = |v: f64| (v * 10000.0).round() / 10000.0;
-    let (prior_ad, fallback_tok) =
-        resolve_base_adapter_prior_with_artifact(artifact_cal, base_adapter_raw, secret, kid);
-
-    let shifted_worth = shift_cases_with_prior(
-        worth_cases,
-        prior_ad.as_ref(),
-        prior_ad.as_ref().and_then(|p| p.worth_reading.as_ref()),
-    );
-    let shifted_ext = shift_cases_with_prior(
-        extract_cases,
-        prior_ad.as_ref(),
-        prior_ad.as_ref().and_then(|p| p.extract_relevance.as_ref()),
-    );
-    let shifted_stop = shift_cases_with_prior(
-        stop_cases,
-        prior_ad.as_ref(),
-        prior_ad.as_ref().and_then(|p| p.next_step_stop.as_ref()),
-    );
-
-    let fit_one = |cs: &[EncodedCalibrationCase],
-                   prior_h: Option<&ParsedHeadShift>|
-     -> Result<(Option<WireHeadShift>, Option<CvCalibrationReport>, bool)> {
-        if cs.len() < min_cases {
-            return Ok((prior_h.map(parsed_shift_to_wire), None, false));
-        }
-        let r = fit_calibrated_adapter_from_cases(
-            "worth_reading",
-            cs,
-            None,
-            None,
-            min_cases,
-            secret,
-            kid,
-        )?;
-        if !r.graduated {
-            return Ok((prior_h.map(parsed_shift_to_wire), Some(r.cv_report), false));
-        }
-        let refs: Vec<&EncodedCalibrationCase> = cs.iter().collect();
-        let (w, db, t) = fit_ridge_logistic_residual(&refs);
-        Ok((
-            Some(compose_prior_and_residual(prior_h, &w, db, t)),
-            Some(r.cv_report),
-            true,
-        ))
-    };
-
-    let (w_wire, w_cv, w_grad) = fit_one(
-        &shifted_worth,
-        prior_ad.as_ref().and_then(|p| p.worth_reading.as_ref()),
-    )?;
-    let (e_wire, e_cv, e_grad) = fit_one(
-        &shifted_ext,
-        prior_ad.as_ref().and_then(|p| p.extract_relevance.as_ref()),
-    )?;
-    let (s_wire, s_cv, s_grad) = fit_one(
-        &shifted_stop,
-        prior_ad.as_ref().and_then(|p| p.next_step_stop.as_ref()),
-    )?;
-
-    let any_graduated = w_grad || e_grad || s_grad;
-    let primary_cv = w_cv.or(e_cv).or(s_cv).unwrap_or(CvCalibrationReport {
-        cases: worth_cases.len() + extract_cases.len() + stop_cases.len(),
-        folds: 5,
-        brier_base: 0.0,
-        brier_adapted: 0.0,
-        brier_delta: 0.0,
-        ece_adapted: 0.0,
-        improved_row_share: 0.0,
-        wilson_lower_95: 0.0,
-    });
-
-    if !any_graduated {
-        let summary = if fallback_tok.is_some() {
-            "5-fold CV did not statistically beat base_adapter; returning fallback_adapter_token unchanged.".to_string()
-        } else {
-            format!(
-                "Insufficient or noisy signal across heads (worth={}, extract={}, stop={}, min_cases={min_cases}); retaining universal v0.4.6 defaults.",
-                worth_cases.len(),
-                extract_cases.len(),
-                stop_cases.len()
-            )
-        };
-        return Ok(JointFitOutcome {
-            graduated: false,
-            cv_report: primary_cv,
-            blind_spots_summary: summary,
-            adapter_token: None,
-            fallback_adapter_token: fallback_tok,
-        });
-    }
-
-    let mut all_cases_for_centroid: Vec<EncodedCalibrationCase> = Vec::new();
-    all_cases_for_centroid.extend_from_slice(&shifted_worth);
-    all_cases_for_centroid.extend_from_slice(&shifted_ext);
-    all_cases_for_centroid.extend_from_slice(&shifted_stop);
-    let (centroids, nn_floor) = compute_unit_centroids(&all_cases_for_centroid, 1);
-
-    let mut merged_pol = AdapterPolicyWire {
-        round2_hard_ceiling: prior_ad
-            .as_ref()
-            .and_then(|b| b.policy.round2_hard_ceiling.map(|v| v as u8)),
-        round3_max_extract_urls: prior_ad
-            .as_ref()
-            .and_then(|b| b.policy.round3_max_extract_urls.map(|v| v as u8)),
-        bm25_secondary_peak_ratio: prior_ad
-            .as_ref()
-            .and_then(|b| b.policy.bm25_secondary_peak_ratio),
-        bare_root_min_score: prior_ad.as_ref().and_then(|b| b.policy.bare_root_min_score),
-        doc_meets_intent_floor: prior_ad
-            .as_ref()
-            .and_then(|b| b.policy.doc_meets_intent_floor),
-        min_answer_round: prior_ad.as_ref().and_then(|b| b.policy.min_answer_round),
-        broad_taper_round: prior_ad.as_ref().and_then(|b| b.policy.broad_taper_round),
-        r1_highlight_floor: prior_ad.as_ref().and_then(|b| b.policy.r1_highlight_floor),
-    };
-    for ov in [inferred_policy, explicit_policy].into_iter().flatten() {
-        if ov.round2_hard_ceiling.is_some() {
-            merged_pol.round2_hard_ceiling = ov.round2_hard_ceiling;
-        }
-        if ov.round3_max_extract_urls.is_some() {
-            merged_pol.round3_max_extract_urls = ov.round3_max_extract_urls;
-        }
-        if ov.bm25_secondary_peak_ratio.is_some() {
-            merged_pol.bm25_secondary_peak_ratio = ov.bm25_secondary_peak_ratio;
-        }
-        if ov.bare_root_min_score.is_some() {
-            merged_pol.bare_root_min_score = ov.bare_root_min_score;
-        }
-        if ov.doc_meets_intent_floor.is_some() {
-            merged_pol.doc_meets_intent_floor = ov.doc_meets_intent_floor;
-        }
-        if ov.min_answer_round.is_some() {
-            merged_pol.min_answer_round = ov.min_answer_round;
-        }
-        if ov.broad_taper_round.is_some() {
-            merged_pol.broad_taper_round = ov.broad_taper_round;
-        }
-        if ov.r1_highlight_floor.is_some() {
-            merged_pol.r1_highlight_floor = ov.r1_highlight_floor;
-        }
-    }
-    let has_pol = merged_pol.round2_hard_ceiling.is_some()
-        || merged_pol.round3_max_extract_urls.is_some()
-        || merged_pol.bm25_secondary_peak_ratio.is_some()
-        || merged_pol.bare_root_min_score.is_some()
-        || merged_pol.doc_meets_intent_floor.is_some()
-        || merged_pol.min_answer_round.is_some()
-        || merged_pol.broad_taper_round.is_some()
-        || merged_pol.r1_highlight_floor.is_some();
-
-    let slug = match prior_ad
-        .as_ref()
-        .map(|b| b.preset_slug.as_str())
-        .or(base_adapter_raw)
-    {
-        Some(pb) if !pb.trim().is_empty() && !pb.starts_with("rxa1.") => {
-            format!("{}+calibrated", pb.trim())
-        }
-        _ => "calibrated".to_string(),
-    };
-
-    let active_fp = expected_fingerprint_for_artifact(artifact_cal);
-    let wire = ReflexAdapterWirePayload {
-        v: 1,
-        encoder_fingerprint: active_fp.to_string(),
-        kid: kid.to_string(),
-        preset_slug: Some(slug),
-        nn_floor: Some(round4(nn_floor)),
-        centroids_f16: None,
-        centroids_i8: Some(
-            centroids
-                .iter()
-                .map(|c| {
-                    let (cq, cs) = encode_int8_vec(c);
-                    QuantizedVecWire {
-                        q_i8: cq,
-                        scale: cs,
-                    }
-                })
-                .collect(),
-        ),
-        worth_reading: w_wire,
-        extract_relevance: e_wire,
-        next_step_stop: s_wire,
-        set_shape: None,
-        policy: has_pol.then_some(merged_pol),
-    };
-    let token = sign_reflex_adapter_token(&wire, secret)?;
-
-    let mut grad_heads = Vec::new();
-    if w_grad {
-        grad_heads.push("worth_reading");
-    }
-    if e_grad {
-        grad_heads.push("extract_relevance");
-    }
-    if s_grad {
-        grad_heads.push("next_step_stop");
-    }
-
-    Ok(JointFitOutcome {
-        graduated: true,
-        cv_report: primary_cv,
-        blind_spots_summary: format!(
-            "Graduated head(s) [{}] into int8 rxa1 token ({} B); OOD fallback active below cosine {nn_floor:.2}.",
-            grad_heads.join(", "),
-            token.len()
-        ),
-        adapter_token: Some(token),
-        fallback_adapter_token: fallback_tok,
-    })
 }

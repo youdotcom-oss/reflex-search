@@ -15,7 +15,7 @@ use reflex_search::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-fn cached_v046_artifact_dir() -> Option<PathBuf> {
+fn cached_d0_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -407,67 +407,27 @@ fn handles_multibyte_utf8_tokens_without_panicking_in_operator_normalization() {
 }
 
 #[test]
-fn loads_v046_calibration_json_and_17_model_int8_adapters() {
-    let Some(v046_dir) = cached_v046_artifact_dir() else {
+fn d0_catalog_identity_and_active_routes() {
+    let Some(dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let eng = S1Engine::load(&v046_dir).expect("load v0.4.6 S1Engine");
+    let eng = S1Engine::load(&dir).unwrap();
     let cal = eng.artifact_calibration();
-    assert!(matches!(cal["version"].as_str(), Some("0.4.7" | "0.4.6")));
-    // 17 catalog models plus optional non-catalog entries (e.g. ergo-1.0) added via Discovery hillclimb.
-    assert!(cal["model_adapters"].as_object().unwrap().len() >= 17);
-
-    // Unknown/anonymous caller resolves cleanly to unshifted v0.4.6 identity
-    let def_res = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
-        Some(cal),
-        None,
-        None,
-        None,
-        None,
-        "secret",
-        "k1",
+    assert_eq!(cal["version"], "0.5.0");
+    assert_eq!(
+        cal["encoder_fingerprint"],
+        reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT
     );
-    assert!(!def_res.explicit);
-    assert!(def_res.adapter.expect("consensus adapter").is_identity());
-
-    // Active v0.4.6 adapters carry compact int8 shifts/policies; identity models carry clean pass-through payloads
+    assert_eq!(cal["model_adapters"].as_object().unwrap().len(), 17);
     for slug in [
-        "qwen3.8-flash",
-        "kimi-k3.1-pro",
-        "minimax-m3",
         "muse-wonder-1.0",
-    ] {
-        let m_res = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
-            Some(cal),
-            Some(slug),
-            None,
-            None,
-            None,
-            "secret",
-            "k1",
-        );
-        assert!(m_res.explicit);
-        let ad = m_res.adapter.unwrap_or_else(|| panic!("missing {slug}"));
-        assert_eq!(ad.preset_slug, slug);
-        assert!(
-            !ad.is_identity(),
-            "{slug} should carry active v0.4.6 adapter"
-        );
-    }
-    for slug in [
-        "glm-5.3",
-        "qwen4-max",
-        "qwen3.8-max",
-        "kimi-k3",
-        "deepseek-v4.1-flash",
-        "deepseek-v4-pro",
-        "muse-spark-1.3",
         "muse-ember-1.0",
-        "mercury-3",
-        "beam-501b-a23b",
+        "muse-spark-1.3",
         "gpt-oss-120b",
+        "unknown",
+        "ergo-1.0",
     ] {
-        let m_res = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+        let route = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
             Some(cal),
             Some(slug),
             None,
@@ -476,186 +436,23 @@ fn loads_v046_calibration_json_and_17_model_int8_adapters() {
             "secret",
             "k1",
         );
-        assert!(m_res.explicit);
-        let ad = m_res.adapter.unwrap_or_else(|| panic!("missing {slug}"));
-        assert_eq!(ad.preset_slug, slug);
-        assert!(
-            ad.is_identity(),
-            "{slug} should resolve to explicit identity"
-        );
+        assert!(route.adapter.unwrap().is_identity(), "{slug}");
     }
-
-    // Discovery-hillclimbed per-model policies (v0.4.7.2): R1 floors + ergo over-searcher preset.
-    for (slug, want_floor) in [
-        ("glm-5.4", 0.70),
-        ("glm-5.3-flash", 0.70),
-        ("minimax-m3", 0.70),
-    ] {
-        let r = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
-            Some(cal),
-            Some(slug),
-            None,
-            None,
-            None,
-            "secret",
-            "k1",
-        );
-        let ad = r.adapter.unwrap_or_else(|| panic!("missing {slug}"));
-        assert_eq!(
-            ad.policy.r1_highlight_floor,
-            Some(want_floor),
-            "{slug} R1 floor"
-        );
-    }
-    let ergo = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
-        Some(cal),
-        Some("ergo-1.0"),
-        None,
-        None,
-        None,
-        "secret",
-        "k1",
-    )
-    .adapter
-    .expect("ergo adapter");
-    assert_eq!(ergo.policy.broad_taper_round, Some(5));
-    assert_eq!(ergo.policy.round3_max_extract_urls, Some(1));
 }
 
 #[test]
-fn desugar_and_zero_centered_calibration_preserve_base_rate_and_recovery_hints() {
-    let Some(art_dir) = cached_v046_artifact_dir() else {
+fn d0_rejects_inferred_labels_and_preserves_extraction_recovery() {
+    let Some(dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let eng = S1Engine::load(&art_dir).expect("load S1Engine");
-
-    let mut rollouts = Vec::new();
-    for i in 0..24 {
-        let cited_url = format!("https://www.sec.gov/Archives/edgar/data/1045810/10k-{i}.htm");
-        let uncited_ok_url = format!("https://finance-blog.example/nvidia-summary-{i}");
-        rollouts.push(reflex_search::schemas::CalibrateRolloutInput {
-            task_id: Some(format!("disc-task-{i}")),
-            task_passed: true,
-            turns_used: 6,
-            max_turns: Some(15),
-            cited_urls: vec![cited_url.clone()],
-            tool_calls: vec![
-                reflex_search::schemas::CalibrateRolloutToolCall {
-                    tool: "you-search".to_string(),
-                    arguments: json!({
-                        "intent": "Find FY2025 GAAP Data Center segment operating income from Form 10-K",
-                        "round": 1,
-                        "sub_queries": [{ "query": "NVIDIA FY2025 10-K Data Center operating income" }]
-                    }),
-                    result: json!({
-                        "perceived_difficulty": "medium",
-                        "evidence": [
-                            {
-                                "kind": "web_highlight",
-                                "url": cited_url,
-                                "title": "NVIDIA FY2025 Form 10-K",
-                                "highlights": "Note 17 Segment Information: Data Center operating income was $78,450 million in FY2025.",
-                                "matched_query": "NVIDIA FY2025 10-K Data Center operating income"
-                            },
-                            {
-                                "kind": "web_highlight",
-                                "url": uncited_ok_url,
-                                "title": "Tech Stock Commentary Blog",
-                                "highlights": "Investors are watching AI chip demand across cloud providers this quarter.",
-                                "matched_query": "NVIDIA FY2025 10-K Data Center operating income"
-                            }
-                        ]
-                    }),
-                },
-                reflex_search::schemas::CalibrateRolloutToolCall {
-                    tool: "you-extract".to_string(),
-                    arguments: json!({
-                        "document_intent": "Verify FY2025 Data Center segment operating income table",
-                        "round": 2
-                    }),
-                    result: json!({
-                        "results": [
-                            {
-                                "url": format!("https://www.sec.gov/Archives/edgar/data/1045810/10k-{i}.htm"),
-                                "title": "NVIDIA FY2025 Form 10-K",
-                                "markdown": "## Note 17 — Segment Information\n| Segment | FY2025 Operating Income ($M) |\n| Data Center | $78,450 |",
-                                "intent_match_score": 0.91,
-                                "meets_intent": true
-                            },
-                            {
-                                "url": format!("https://finance-blog.example/nvidia-summary-{i}"),
-                                "title": "Tech Stock Commentary Blog",
-                                "markdown": "General market commentary without segment operating income tables or SEC figures.",
-                                "intent_match_score": 0.52,
-                                "meets_intent": true
-                            }
-                        ]
-                    }),
-                },
-            ],
-        });
+    let eng = S1Engine::load(&dir).unwrap();
+    for args in [
+        json!({"rollouts":[{}]}),
+        json!({"items":[{}]}),
+        json!({"target":"next_step_stop","cases":[]}),
+    ] {
+        assert!(reflex_search::pipeline::calibrate(Some(&eng), args).is_error);
     }
-
-    let (worth_cases, ext_cases, stop_cases, _) =
-        reflex_search::pipeline::desugar_rollouts_and_structured_items(&rollouts, &[]);
-
-    // 1. Wire `highlights` must populate `Excerpt:` (not empty `snippet`), and runtime templates must match judge.rs
-    assert!(
-        worth_cases[0].text.contains("Note 17 Segment Information"),
-        "worth_cases must read wire `highlights` field: {}",
-        worth_cases[0].text
-    );
-    assert!(
-        ext_cases[0].text.contains("Lead:") && ext_cases[0].text.contains("Matched Window:"),
-        "ext_cases must match runtime score_extracted_docs_with_s1_adapted template: {}",
-        ext_cases[0].text
-    );
-    assert!(
-        stop_cases[0].text.contains("Difficulty:")
-            && stop_cases[0].text.contains("Top fused returns"),
-        "stop_cases must match runtime fanout_summary template: {}",
-        stop_cases[0].text
-    );
-
-    // 2. Uncited extracted pages on passing rollouts with non-empty cited_urls must be labeled false (not dropped!)
-    let ext_neg = ext_cases.iter().filter(|c| !c.outcome).count();
-    let worth_neg = worth_cases.iter().filter(|c| !c.outcome).count();
-    assert_eq!(
-        ext_neg, 24,
-        "Uncited extracted pages must provide negative supervision"
-    );
-    assert_eq!(
-        worth_neg, 24,
-        "Uncited extracted search hits must provide negative supervision"
-    );
-
-    // 3. Zero-centered directional calibration must keep |delta_b| <= 0.05 and preserve bare-root recovery hints
-    let cal_res = reflex_search::pipeline::calibrate(
-        Some(&eng),
-        json!({
-            "rollouts": rollouts,
-        }),
-    );
-    assert!(!cal_res.is_error);
-    let sc = cal_res.structured_content.unwrap();
-    assert_eq!(sc["graduated"], json!(true));
-    let tok = sc["adapter_token"].as_str().expect("graduated token");
-    let wire = reflex_search::adapter::decode_reflex_adapter_token_wire(tok).expect("decode wire");
-    if let Some(wr) = &wire.worth_reading {
-        assert!(
-            wr.delta_b.unwrap_or(0.0).abs() <= 0.05,
-            "worth_reading delta_b must stay near 0, got {:?}",
-            wr.delta_b
-        );
-    }
-    if let Some(er) = &wire.extract_relevance {
-        assert!(
-            er.delta_b.unwrap_or(0.0).abs() <= 0.05,
-            "extract_relevance delta_b must stay near 0, got {:?}",
-            er.delta_b
-        );
-    }
-
     // Bare-root nav shell must still fail `meets_intent` and emit `search_site_scoped` recovery hint!
     let mut cache = PublicPageLru::default();
     let ExtractPlanOutcome::Ready { state } = extract_plan(
@@ -668,7 +465,7 @@ fn desugar_and_zero_centered_calibration_preserve_base_rate_and_recovery_hints()
             ]
         }),
         PlanContext {
-            adapter_token: Some(tok.to_string()),
+            caller_model: Some("qwen4-max".into()),
             ..PlanContext::default()
         },
     ) else {
@@ -705,7 +502,7 @@ fn desugar_and_zero_centered_calibration_preserve_base_rate_and_recovery_hints()
 
 #[test]
 fn breadth_aware_stopping_protects_multifacet_round4_research_and_stops_focused_oversearch() {
-    let Some(art_dir) = cached_v046_artifact_dir() else {
+    let Some(art_dir) = cached_d0_artifact_dir() else {
         return;
     };
     let eng = S1Engine::load(&art_dir).expect("load S1Engine");
@@ -733,7 +530,7 @@ fn breadth_aware_stopping_protects_multifacet_round4_research_and_stops_focused_
         },
     };
 
-    // Branch A: Multi-clause research at Round 4 with partial coverage MUST keep reading (`NextStepHint::Read`)!
+    // Frozen D0 permits an answer here; an unverified required quote must still force a read.
     let multifacet_hits = vec![
         reflex_search::judge::CandidateWebHit {
             query: "Volvo CE Mongolia dealer".to_string(),
@@ -772,10 +569,10 @@ fn breadth_aware_stopping_protects_multifacet_round4_research_and_stops_focused_
     .expect("gate 2 broad round 4");
     assert_eq!(
         g2_broad_r4.next_step,
-        reflex_search::schemas::NextStepHint::Read,
-        "Multi-facet Round-4 research with partial coverage ({}) must NOT be hard-stopped into Answer",
-        g2_broad_r4.evidence_coverage_score
+        reflex_search::schemas::NextStepHint::Answer
     );
+    let quoted=reflex_search::judge::rank_and_route_with_s1_adapted(Some(&eng),r#"Identify Volvo CE dealer in Mongolia; Barloworld Mongolia parts warehouse capacity; Komatsu "Arctic hydraulic oil viscosity" specification table"#,reflex_search::schemas::PerceivedDifficulty::Medium,&multifacet_hits,&[],2,false,4,Some(&stop_adapter)).unwrap();
+    assert_eq!(quoted.next_step, reflex_search::schemas::NextStepHint::Read);
 
     // Branch B: Focused single-factoid lookup at Round 4 with strong direct snippet coverage MUST transition to Answer!
     let focused_hits = vec![
@@ -895,13 +692,13 @@ fn formats_cumulative_progress_carriers_and_set_shape_head() {
     );
     assert!(state.contains("Progress: round=3 | prior_queries=6 | prior_extracts=2\n"));
 
-    if let Some(v046_dir) = cached_v046_artifact_dir() {
-        let eng = S1Engine::load(&v046_dir).unwrap();
+    if let Some(d0_dir) = cached_d0_artifact_dir() {
+        let eng = S1Engine::load(&d0_dir).unwrap();
         assert!(eng.has_query("noul_intent_is_set_shaped"));
         let state_txt = "Intent: List all active patents in the FDA Orange Book for NDA 209552\nDifficulty: medium\nProgress: round=1 | prior_queries=0 | prior_extracts=0\nSub-queries (1): List all active patents in the FDA Orange Book for NDA 209552\nTop fused returns (5 total):\n1. [example.org/doc] Reference summary: Returned search highlights for query.";
         let res = eng
             .decide_batch_items(&[json!({
-                "model": "reflex-search-0.4.6",
+                "model": "reflex-search-0.5.0",
                 "state": { "__s1_doc_kind": "fanout_summary", "text": state_txt },
                 "questions": {
                     "noul_intent_is_set_shaped": {
@@ -986,10 +783,10 @@ fn core_ffi_exposes_artifact_adapters_and_skills_without_mcp() {
 
 #[test]
 fn general_search_one_turn_direct_answers_bypass_min_answer_round() {
-    let Some(v046_dir) = cached_v046_artifact_dir() else {
+    let Some(d0_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&v046_dir).expect("load v0.4.6");
+    let engine = S1Engine::load(&d0_dir).expect("load v0.5.0");
 
     // 1. Simple 1-turn factoid ("Postgres default port") across both "easy" & omitted difficulty, and across identity & min_answer_round models
     for diff_opt in [Some("easy"), None] {
@@ -1114,10 +911,10 @@ fn general_search_one_turn_direct_answers_bypass_min_answer_round() {
 
 #[test]
 fn multilingual_cjk_cyrillic_arabic_and_two_char_tokens_work_across_preflight_and_hints() {
-    let Some(v046_dir) = cached_v046_artifact_dir() else {
+    let Some(d0_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&v046_dir).expect("load v0.4.6");
+    let engine = S1Engine::load(&d0_dir).expect("load v0.5.0");
 
     // 1. Non-English + 2-char tech queries pass Gate-1 preflight with 0 false pruning
     let cases = [
@@ -1260,10 +1057,10 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
     ));
 
     // 2. Zero-result search returns Revise on first attempt and Stop after relaxed retry
-    let Some(v046_dir) = cached_v046_artifact_dir() else {
+    let Some(d0_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&v046_dir).expect("load v0.4.6");
+    let engine = S1Engine::load(&d0_dir).expect("load v0.5.0");
     let plan = search_plan(
         Some(&engine),
         json!({
@@ -1314,7 +1111,7 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
         json!("stop")
     );
 
-    // 3. Cross-version rxa1.* token (v0.4.1/v0.4.5 fingerprint) is rejected as stale=true on v0.4.6
+    // 3. Cross-version rxa1.* token (v0.4.1/v0.4.5 fingerprint) is rejected as stale=true on v0.5.0
     let stale_v045_wire = reflex_search::adapter::ReflexAdapterWirePayload {
         v: 1,
         encoder_fingerprint: "reflex-search-0.4.0:legacy".to_string(),
@@ -1343,7 +1140,7 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
     );
     assert!(
         resolved.stale,
-        "v0.4.5 token must be flagged stale on v0.4.6"
+        "v0.4.5 token must be flagged stale on v0.5.0"
     );
     assert!(!resolved.explicit);
     assert!(
@@ -1353,7 +1150,7 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
             .contains("Stale adapter fingerprint")
     );
 
-    // 4. Explicit "identity" preset & unknown models ("claude-sonnet-4-6") resolve cleanly to unshifted v0.4.6 identity
+    // 4. Explicit "identity" preset & unknown models ("claude-sonnet-4-6") resolve cleanly to unshifted v0.5.0 identity
     let explicit_id = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
         Some(engine.artifact_calibration()),
         None,
@@ -1381,16 +1178,6 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
     assert!(unknown_model.warning.is_none());
     assert!(unknown_model.adapter.unwrap().is_identity());
 
-    let (prior_id, fallback_id_tok) =
-        reflex_search::adapter::resolve_base_adapter_prior_with_artifact(
-            Some(engine.artifact_calibration()),
-            Some("identity"),
-            &secret,
-            "k1",
-        );
-    assert!(prior_id.unwrap().is_identity());
-    assert!(fallback_id_tok.unwrap().starts_with("rxa1."));
-
     let prefixed = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
         Some(engine.artifact_calibration()),
         Some("youdotcom/qwen3.8-flash"),
@@ -1407,12 +1194,12 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
 }
 
 #[test]
-fn v046_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
-    let Some(v046_dir) = cached_v046_artifact_dir() else {
+fn d0_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
+    let Some(d0_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    reflex_search::weights::verify_artifact_dir(&v046_dir)
-        .expect("intact v0.4.6 artifact must pass SHA-256 verification");
+    reflex_search::weights::verify_artifact_dir(&d0_dir)
+        .expect("intact v0.5.0 artifact must pass SHA-256 verification");
 
     let tmp = std::env::temp_dir().join(format!("reflex_sha_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -1426,15 +1213,15 @@ fn v046_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
         "heads.json",
     ] {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(v046_dir.join(name), tmp.join(name)).unwrap();
+        std::os::unix::fs::symlink(d0_dir.join(name), tmp.join(name)).unwrap();
     }
     // Copy heads.safetensors and flip 1 byte
-    let mut bad_heads = std::fs::read(v046_dir.join("heads.safetensors")).unwrap();
+    let mut bad_heads = std::fs::read(d0_dir.join("heads.safetensors")).unwrap();
     bad_heads[128] ^= 0xFF;
     std::fs::write(tmp.join("heads.safetensors"), &bad_heads).unwrap();
 
     let err = reflex_search::weights::verify_artifact_dir(&tmp)
-        .expect_err("corrupted v0.4.6 heads.safetensors must fail SHA-256 verification");
+        .expect_err("corrupted v0.5.0 heads.safetensors must fail SHA-256 verification");
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(
         format!("{err:#}").contains("SHA256 mismatch"),
@@ -1831,8 +1618,8 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    let Some(art_dir) = cached_v046_artifact_dir() else {
-        eprintln!("[skip] no cached v0.4.7 weights; admission test requires a loaded S1Engine");
+    let Some(art_dir) = cached_d0_artifact_dir() else {
+        eprintln!("[skip] no cached v0.5.0 weights; admission test requires a loaded S1Engine");
         return;
     };
 

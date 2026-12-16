@@ -9,6 +9,12 @@ pub const SKILL_REFS_URI: &str = "skill://you-calibrate/references";
 pub const TEMPLATE_URI: &str = "skill://you-calibrate/references/eval-and-grader-template.md";
 pub const PRESETS_URI: &str = "skill://you-calibrate/references/adapter-presets.md";
 
+pub const AUDIT_URI: &str = "skill://you-calibrate/scripts/audit.py";
+pub const AUDIT_CONTENT: &str = include_str!("../skills/you-calibrate/scripts/audit.py");
+pub const TRACE_URI: &str = "skill://you-calibrate/references/trace-audit.md";
+pub const CONTRACT_URI: &str = "skill://you-calibrate/references/contract.md";
+pub const TRACE_CONTENT: &str = include_str!("../skills/you-calibrate/references/trace-audit.md");
+pub const CONTRACT_CONTENT: &str = include_str!("../skills/you-calibrate/references/contract.md");
 pub const SKILL_MD_CONTENT: &str = include_str!("../skills/you-calibrate/SKILL.md");
 pub const TEMPLATE_MD_CONTENT: &str =
     include_str!("../skills/you-calibrate/references/eval-and-grader-template.md");
@@ -69,6 +75,24 @@ pub fn you_calibrate_skill_files() -> Vec<SkillFileDescriptor> {
             content: SKILL_MD_CONTENT,
         },
         SkillFileDescriptor {
+            uri: AUDIT_URI,
+            name: "audit.py",
+            mime_type: "text/x-python",
+            content: AUDIT_CONTENT,
+        },
+        SkillFileDescriptor {
+            uri: TRACE_URI,
+            name: "trace-audit.md",
+            mime_type: "text/markdown",
+            content: TRACE_CONTENT,
+        },
+        SkillFileDescriptor {
+            uri: CONTRACT_URI,
+            name: "contract.md",
+            mime_type: "text/markdown",
+            content: CONTRACT_CONTENT,
+        },
+        SkillFileDescriptor {
             uri: PRESETS_URI,
             name: "adapter-presets.md",
             mime_type: "text/markdown",
@@ -86,6 +110,9 @@ pub fn you_calibrate_skill_files() -> Vec<SkillFileDescriptor> {
 pub fn read_skill_file(uri: &str) -> Option<&'static str> {
     match uri {
         SKILL_MD_URI => Some(SKILL_MD_CONTENT),
+        TRACE_URI => Some(TRACE_CONTENT),
+        CONTRACT_URI => Some(CONTRACT_CONTENT),
+        AUDIT_URI => Some(AUDIT_CONTENT),
         TEMPLATE_URI => Some(TEMPLATE_MD_CONTENT),
         PRESETS_URI => Some(PRESETS_MD_CONTENT),
         _ => None,

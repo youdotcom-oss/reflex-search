@@ -18,6 +18,7 @@ pub struct CachedPublicPage {
     pub full_html: Option<String>,
     pub bytes: usize,
     pub expires_at: Instant,
+    pub index: Option<std::sync::Arc<crate::evidence::Index>>,
 }
 
 #[derive(Default)]
@@ -66,6 +67,18 @@ impl PublicPageLru {
         full_md: String,
         full_html: Option<String>,
     ) {
+        self.put_indexed(url, formats, title, full_md, full_html, None);
+    }
+
+    pub fn put_indexed(
+        &mut self,
+        url: &str,
+        formats: &[&str],
+        title: String,
+        full_md: String,
+        full_html: Option<String>,
+        index: Option<std::sync::Arc<crate::evidence::Index>>,
+    ) {
         if full_md.is_empty() && full_html.as_ref().is_none_or(String::is_empty) {
             return;
         }
@@ -73,6 +86,8 @@ impl PublicPageLru {
         if bytes == 0 || bytes > MAX_SINGLE_DOC_BYTES {
             return;
         }
+        let index = index.filter(|v| v.bytes + bytes <= MAX_SINGLE_DOC_BYTES);
+        let bytes = bytes + index.as_ref().map_or(0, |v| v.bytes);
         let key = Self::cache_key(url, formats);
         if let Some(prev) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(prev.bytes);
@@ -96,6 +111,7 @@ impl PublicPageLru {
                 title,
                 full_md,
                 full_html,
+                index,
                 bytes,
                 expires_at: Instant::now() + DEFAULT_CACHE_TTL,
             },
@@ -106,5 +122,40 @@ impl PublicPageLru {
         self.entries.clear();
         self.order.clear();
         self.total_bytes = 0;
+    }
+}
+#[cfg(test)]
+mod expiry89 {
+    use super::*;
+    #[test]
+    fn drop_index_on_expiry_clear_and_eviction() {
+        let mut c = PublicPageLru::default();
+        for action in 0..3 {
+            let d = "| year | value |\n|---|---|\n| 2025 | 42 |";
+            let x = crate::evidence::Index::build(d).unwrap();
+            let w = std::sync::Arc::downgrade(&x);
+            let url = "https://example.org/cache";
+            c.put_indexed(url, &[], String::new(), d.into(), None, Some(x));
+            match action {
+                0 => {
+                    c.entries.values_mut().next().unwrap().expires_at = Instant::now();
+                    assert!(c.get(url, &[]).is_none());
+                    assert_eq!(c.total_bytes, 0);
+                }
+                1 => c.clear(),
+                _ => {
+                    for i in 0..MAX_CACHE_ENTRIES {
+                        c.put(
+                            &format!("https://example.org/{i}"),
+                            &[],
+                            String::new(),
+                            d.into(),
+                            None,
+                        )
+                    }
+                }
+            }
+            assert!(w.upgrade().is_none());
+        }
     }
 }

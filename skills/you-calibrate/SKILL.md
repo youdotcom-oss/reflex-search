@@ -1,94 +1,46 @@
 ---
 name: you-calibrate
-description: Calibrate Reflex Search (`you-search` and `you-extract`) for any `(model + harness)` combination using a Discovery/Holdout eval grader and `you-calibrate` to mint a stateless `< 4 KB` `X-YDC-Adapter` token.
+description: Diagnose how a specific consuming model and harness use Reflex you-search and you-extract, propose and test tool-use adapters, or fit a verified calibration token. Use for trace analysis, repeated searches, premature answers, excessive reading, timeouts, or model-specific search behavior even when a token was not requested.
 license: MIT
-compatibility: Any MCP-capable agent or harness (Python, TypeScript, Go, Rust, Ruby) connected to https://api.you.com/mcp/reflex, reflex-mcp-stdio, or libreflex_search
+compatibility: Local audit uses Python 3.10+ and SQLite. Token fitting depends on the installed Reflex runtime and its exact calibration contract.
 ---
 
-# `you-calibrate`: Stateless `(Model + Harness)` Search & Extract Calibration
+# Calibrate Reflex from observed behavior
 
-Calibrate You.com Reflex Search's in-process System 1 (`v0.4.6`) decision heads (`worth_reading`, `extract_relevance`, `next_step_stop`) and bidirectional runtime policy bounds (`round2_hard_ceiling`, `round3_max_extract_urls`, `bm25_secondary_peak_ratio`, `doc_meets_intent_floor`, `min_answer_round`, `broad_taper_round`) for **your specific `(model + harness)` stack**—with **zero server-side state** and **zero LLM context tokens per call**.
+Optimize **how this model uses these tools in this harness**. The output may be a harness fix, one policy experiment, a learned residual, or no change. A signed token is not the goal. Never select a strategy from the model name alone.
 
-Unlike runtime web-search skills (`you-search` and `you-extract` already govern Round-1 breadth, BM25 windowing, bare-root/soft-404 recovery hints, and cross-turn deduplication server-side), use `you-calibrate` **offline during evaluation/setup** to produce a signed `< 4 KB` `rxa1.*` token configured once in your MCP transport headers (`X-YDC-Adapter`).
+## 1. Freeze the unit and evidence
 
----
+Record consuming model/version (not judge), system/tool instructions, sampling, effective budgets, harness, server fingerprint, policy and cache settings. Split task families into diagnostic, fit, calibration and untouched confirmation before looking at outcomes. Respect authorized uses: evaluation-only traces can motivate hypotheses, not supply labels, examples or tuned cutoffs. Confirm permission and budget before new live runs. Keep artifacts local and access restricted; omit secrets, raw queries and documents from reports.
 
-## Workflow
+Run explicit identity twice, paired by task with randomized order. Reconcile planned IDs, graded trajectories and stage-specific failures. No trace for an error means behavior unknown, not zero calls. Keep task failures in scheduled metrics but never turn a timeout into a negative training case.
 
-### Step 1: Choose Whether to Set `base_adapter` (Optional — Defaults to `"identity"`)
+## 2. Audit the interaction before proposing a knob
 
-`base_adapter` is **optional**:
+Use [trace format and metrics](references/trace-audit.md) and run from the skill directory:
 
-- **Using a model NOT in the 17-model catalog (e.g., Claude, GPT, Gemini, Llama, Mistral, or a custom fine-tune):**
-  - At runtime, unknown models automatically use **`identity`** (pure pass-through to the unshifted `v0.4.6` decision heads and harness).
-  - When calling `you-calibrate`, **omit `base_adapter` (or pass `"base_adapter": "identity"`)**—`you-calibrate` fits your `(model + harness)` adapter directly from the `v0.4.6` `identity` prior and only graduates if 5-fold CV + 95% Wilson statistically beat `identity`.
-- **Using one of the 17 cataloged models inside a custom harness:**
-  - Read `reflex://adapters/catalog` via MCP `resources/read` (or `https://huggingface.co/youdotcom/reflex-search`) and pass `"base_adapter": "<slug>"` (e.g., `"qwen3.8-flash"`, `"minimax-m3"`, `"glm-5.4"`, or `"identity"` to force an unshifted start) so ridge calibration warm-starts from that model's `v0.4.6` adapter and learns only your harness residual.
-  - Read [`references/adapter-presets.md`](references/adapter-presets.md) for System-2 failure archetypes (Over-Searchers vs. Snippet-Skimmers) and preset selection.
-
-### Step 2: Run `20–50` Discovery Tasks & Grade Outcomes (Anti-Leakage Split)
-
-Split your evaluation tasks into two disjoint sets **before** calibrating:
-- **Discovery Split (`60%–70%`, `20–50` tasks):** Fed into `you-calibrate`.
-- **Sealed Holdout Split (`30%–40%`, `15–30` tasks):** Never passed to `you-calibrate`; used strictly afterward to verify net accuracy, latency, and cost gains.
-
-For each Discovery rollout, log:
-- `task_passed` (`boolean` from your deterministic or rubric grader)
-- `turns_used` and `max_turns` (detects Turn-cap exhaustion)
-- `cited_urls` (public URLs cited in the passing answer, for provenance credit assignment)
-- `tool_calls` (the `you-search` and `you-extract` `arguments` + `structuredContent` results)
-
-Read [`references/eval-and-grader-template.md`](references/eval-and-grader-template.md) for a language-agnostic JSONL schema and starter grader template.
-
-### Step 3: Call `you-calibrate`
-
-Pass your Discovery `rollouts` (Option A — automatic provenance credit assignment + joint 3-head & policy tuning) **or** pre-labeled structured `items` (Option B) to `you-calibrate`:
-
-```json
-{
-  "base_adapter": "qwen3.8-flash",
-  "rollouts": [
-    {
-      "task_passed": true,
-      "turns_used": 6,
-      "max_turns": 15,
-      "cited_urls": ["https://www.sec.gov/Archives/edgar/data/..."],
-      "tool_calls": [
-        {
-          "tool": "you-search",
-          "arguments": { "intent": "Compare FY2025 segment operating margins", "sub_queries": [{ "query": "..." }] },
-          "result": { "evidence": [{ "kind": "web_highlight", "url": "https://www.sec.gov/...", "title": "Form 10-K", "snippet": "...", "worth_reading": true }] }
-        }
-      ]
-    }
-  ]
-}
+```sh
+umask 077
+python3 scripts/audit.py /path/to/trajectories.jsonl > audit.json
 ```
 
-### Step 4: Inspect Graduation & Configure `X-YDC-Adapter` Once in `mcp.json`
+For each model separately compare deep vs light, both identity runs and any treatment. Trace one decision through **available evidence → Reflex advice → next agent action → new evidence → outcome**. Inspect contrasting roots with the same behavior but different outcomes, not just failures. Count distinct roots and show denominators. Report missing events, parallel waves and whether effects recur across both controls. Audit duration by stage before attributing timeouts. Do not publish example text without permission.
 
-`you-calibrate` runs 5-fold stratified cross-validation + a one-sided 95% Wilson confidence gate against `base_adapter` (or universal `v0.4.6`):
+**Block attribution on unequal progress.** Compare explicit arguments, host wave, effective round, historical query/URL counters, model preset and adapter fingerprint. The local preflight flags round asymmetries; no flag proves parity. Replay the same inputs, including stale/missing round, concurrent searches, empty results and changed objectives. Hold progress handling identical between arms: the host should advance once per sequential search wave, not per concurrent RPC. If a fix is needed, compare old identity to corrected identity *first*. Never insert a policy only to get host progress. A single field may switch additional logic.
 
-- **If `graduated === true`:** Copy `adapter_token` (`~3.6 KB` `int8`-packed `HMAC-SHA256` `rxa1.*` token) into your MCP client **transport header** (`HTTP`) or **environment variable** (`stdio`)—**never** pass `rxa1.*` inside LLM tool-call arguments:
+## 3. Write one falsifiable experiment per model
 
-  ```json
-  {
-    "mcpServers": {
-      "you-reflex": {
-        "type": "streamable-http",
-        "url": "https://api.you.com/mcp/reflex",
-        "headers": {
-          "Authorization": "Bearer ${YDC_API_KEY}",
-          "X-YDC-Adapter": "rxa1...."
-        }
-      }
-    }
-  }
-  ```
-  *(For local `reflex-mcp-stdio`, set `"env": { "YDC_API_KEY": "${YDC_API_KEY}", "REFLEX_ADAPTER": "rxa1...." }`.)*
+Before viewing challenger outcomes, record: model+harness, behavior and opportunities in I and R, competing explanation, exact trigger, one intervention, predicted action change, quality/cost guardrails, and rejection condition. Label tests as existing policy, new runtime capability or harness change. Examples:
 
-- **If `graduated === false`:** Your calibration sample did not statistically beat the prior (`cv_report.wilson_lower_95 < 0.52` or `brier_delta > -0.003`). Keep `X-YDC-Adapter-Preset: <base_adapter>` (if `fallback_adapter_token` is returned) or default `v0.4.6` `identity` rather than overfitting, and collect `15–20` more contrasting calibration rollouts if needed.
+- **Repeated searches after answer/stop:** inspect whether later searches cover new facets. If redundant, test a bounded taper for broad research; if the agent ignores the signal, test the host's presentation instead. Never suppress unverified facts.
+- **Read advice without uptake:** distinguish a different source, a new search and ending the task. If the agent already reads an alternative, test URL ordering against verified utility, not a blanket minimum round. If it stops on insufficient snippets, test the first-round sufficiency threshold alone.
+- **High extraction volume:** separate exact URL+objective repeats from productive new objectives. Test batching independent reads or more selective recommendations. Preserve changed-intent rereads and freshness/ZDR behavior.
+- **Few eligible opportunities:** avoid a dead knob. Check actual hard second-or-later rounds above a proposed ceiling, available late URLs, scores near the effective document threshold and alternate answer paths. A configured value equal to the default is not an intervention.
 
-### Step 5: Verify on Your Sealed Holdout Split
+Use [contract and test design](references/contract.md) before fitting. Never assume that the deployed tool accepts trajectory policies, a study token or a historical schema.
 
-Re-run your **Sealed Holdout** tasks with `X-YDC-Adapter` enabled and confirm pass rate, turn-exhaustion rate, and latency improve over baseline before promoting to production.
+## 4. Verify mechanism, then benefit
+
+Run fixed-input identity vs one change: require the intended decision to change on eligible cases, no change on protected controls, same encoding work, exact spans and runtime consumption. Track **configured → eligible → recommendation changed → action changed → useful evidence changed → task improved** separately. A resolved adapter ID only proves routing.
+
+Compare the challenger to **both** identity controls on disjoint, authorized tasks. Predeclare minimum benefit, subgroup and timeout safeguards, efficiency bounds, family-level uncertainty and multiple-test correction. Report scheduled and completed-only results separately, root-paired success/score, validated citations, turns, stage latency, tokens, tool SKUs and cost. Never graduate on fewer calls alone. Require independent confirmation before recommending deployment. If evidence is weak, retain identity and say precisely which hypothesis remains untested.

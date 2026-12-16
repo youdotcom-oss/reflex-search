@@ -107,7 +107,7 @@ pub fn s1_env_warnings() -> Vec<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeConfig {
-    /// Local directory containing `youdotcom/reflex-search` (`v0.4.6`) weights.
+    /// Local directory containing `youdotcom/reflex-search` (`v0.5.0`) weights.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_dir: Option<PathBuf>,
     /// When `true`, skips loading `S1Engine` and serves deterministic RRF + heuristics.
@@ -529,8 +529,8 @@ impl ExecuteResponse {
     }
 }
 
-/// Ensures all 6 `youdotcom/reflex-search` (`v0.4.6`) artifact files exist in `target_dir`
-/// (or `~/.cache/youdotcom/reflex-search/v0.4.6`), streaming missing files from Hugging Face
+/// Ensures all 10 `youdotcom/reflex-search` (`v0.5.0`) artifact files exist in `target_dir`
+/// (or `~/.cache/youdotcom/reflex-search/v0.5.0`), streaming missing files from Hugging Face
 /// and verifying exact SHA-256 digests before atomic rename.
 pub async fn ensure_weights_in_dir(
     target_dir: Option<&Path>,
@@ -656,7 +656,7 @@ impl ReflexRuntime {
     }
 
     /// Builds a [`ReflexRuntime`] from `config`, loading `S1Engine` from `config.model_dir`
-    /// (or `~/.cache/youdotcom/reflex-search/v0.4.6`) when present on disk.
+    /// (or `~/.cache/youdotcom/reflex-search/v0.5.0`) when present on disk.
     pub fn new(config: RuntimeConfig) -> Result<Self> {
         let engine = if config.disable_s1 {
             None
@@ -665,16 +665,7 @@ impl ReflexRuntime {
                 .model_dir
                 .clone()
                 .unwrap_or_else(default_artifact_cache_dir);
-            if dir.join("model.safetensors").is_file() {
-                Some(Arc::new(S1Engine::load(&dir)?))
-            } else if config.model_dir.is_some() {
-                bail!(
-                    "model.safetensors not found in explicit model_dir {}",
-                    dir.display()
-                );
-            } else {
-                None
-            }
+            Some(Arc::new(S1Engine::load(&dir)?))
         };
         Self::with_engine(config, engine)
     }
@@ -684,7 +675,7 @@ impl ReflexRuntime {
         Self::new(RuntimeConfig::from_env())
     }
 
-    /// Builds a [`ReflexRuntime`] from `config`, automatically downloading `youdotcom/reflex-search` (`v0.4.6`)
+    /// Builds a [`ReflexRuntime`] from `config`, automatically downloading `youdotcom/reflex-search` (`v0.5.0`)
     /// weights from Hugging Face if not yet cached locally.
     pub async fn from_config_or_download(mut config: RuntimeConfig) -> Result<Self> {
         if !config.disable_s1 {
@@ -697,7 +688,7 @@ impl ReflexRuntime {
             .context("join S1Engine::load task")?
     }
 
-    /// Returns `true` when the in-process `S1Engine` (`v0.4.6`) is loaded.
+    /// Returns `true` when the in-process `S1Engine` (`v0.5.0`) is loaded.
     pub fn has_s1_engine(&self) -> bool {
         self.s1_engine.is_some()
     }

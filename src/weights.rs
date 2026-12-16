@@ -1,19 +1,17 @@
 //! Sans-I/O checkpoint manifest, SHA-256 verification, and download planner
-//! for `youdotcom/reflex-search` (`v0.4.7`, Apache-2.0 weights on Hugging Face).
+//! for `youdotcom/reflex-search` (`v0.5.0`, Apache-2.0 weights on Hugging Face).
 
-use crate::adapter::ReflexAdapterWirePayload;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const REFLEX_MODEL_REPO: &str = "youdotcom/reflex-search";
-pub const REFLEX_MODEL_REV: &str = "2ef7ba54e798781772537c886786d1b2a411fbcf";
+pub const REFLEX_MODEL_REV: &str = "9b412dd00652fb7e350e1964292d5e1892350078";
 
-/// Canonical 6-file `youdotcom/reflex-search` (`v0.4.7`) manifest and SHA-256 digests.
+/// Canonical 10-file `youdotcom/reflex-search` (`v0.5.0`) manifest and SHA-256 digests.
 pub const REFLEX_FILES: &[(&str, &str)] = &[
     (
         "model.safetensors",
@@ -37,7 +35,23 @@ pub const REFLEX_FILES: &[(&str, &str)] = &[
     ),
     (
         "calibration.json",
-        "5300f6c3476d1477dc376e5ac770a1d7d4279a0002acf157979cde9d5c82caae",
+        "eb392597ee52a7d3541501a913698b3525488e662535b5572db9c387c68b0725",
+    ),
+    (
+        "cons.json",
+        "bee1ba25b3da20c5ce559956afd6386c4c0882e29082a4ec20978fded6926ea2",
+    ),
+    (
+        "cons_heads.safetensors",
+        "d7d73215f9282964bc8a0c6886a000e934ae9ba2ffd1cf9f22dc2a6ca9ea5cb2",
+    ),
+    (
+        "lora2.json",
+        "3f1bca49653c008fa077ce8edc149baf63a2a617e7d2f44f154b76ac9020b5c2",
+    ),
+    (
+        "lora2.safetensors",
+        "0613b79f80961fc4160f6a26e75f90265b716b2169ef88161475bcb11982876c",
     ),
 ];
 
@@ -61,38 +75,11 @@ pub fn sha256_file_hex(path: &Path) -> Result<String> {
     Ok(hex)
 }
 
-pub fn is_valid_calibration_file(path: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-        return false;
-    };
-    if !matches!(
-        v.get("version").and_then(Value::as_str),
-        Some("0.4.7" | "0.4.6")
-    ) {
-        return false;
-    }
-    let Some(map) = v.get("model_adapters").and_then(Value::as_object) else {
-        return false;
-    };
-    !map.is_empty()
-        && map
-            .values()
-            .all(|entry| serde_json::from_value::<ReflexAdapterWirePayload>(entry.clone()).is_ok())
-}
-
-/// Verifies a `youdotcom/reflex-search` (`v0.4.6`) checkpoint directory, enforcing exact SHA-256
-/// digests on `model.safetensors`, `heads.safetensors`, `tokenizer.json`, `heads.json`, and `config.json`,
-/// plus schema/digest validation on `calibration.json` (allowing custom user `calibration.json` overrides).
+/// Verifies all ten files, including the adapter catalog, by digest.
 pub fn verify_artifact_dir(dir: &Path) -> Result<()> {
     for &(name, expected_sha) in REFLEX_FILES {
         let p = dir.join(name);
         ensure!(p.exists(), "missing artifact file {}", p.display());
-        if name == "calibration.json" && is_valid_calibration_file(&p) {
-            continue;
-        }
         let actual = sha256_file_hex(&p)?;
         if actual != expected_sha {
             bail!(
@@ -111,7 +98,7 @@ pub fn default_artifact_cache_dir() -> PathBuf {
         return PathBuf::from(xdg)
             .join("youdotcom")
             .join("reflex-search")
-            .join("v0.4.7");
+            .join("v0.5.0");
     }
     if let Ok(home) = std::env::var("HOME")
         && !home.trim().is_empty()
@@ -120,12 +107,12 @@ pub fn default_artifact_cache_dir() -> PathBuf {
             .join(".cache")
             .join("youdotcom")
             .join("reflex-search")
-            .join("v0.4.7");
+            .join("v0.5.0");
     }
     std::env::temp_dir()
         .join("youdotcom")
         .join("reflex-search")
-        .join("v0.4.7")
+        .join("v0.5.0")
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,7 +126,7 @@ pub struct PlannedArtifactDownload {
 }
 
 /// Sans-I/O planner returning the resolved artifact directory and any missing/mismatched files
-/// that a transport caller (`reqwest`, `fetch`, `urllib`) should download from Hugging Face (`v0.4.6`).
+/// that a transport caller (`reqwest`, `fetch`, `urllib`) should download from Hugging Face (`v0.5.0`).
 pub fn plan_artifact_downloads(
     explicit_dir: Option<PathBuf>,
 ) -> Result<(PathBuf, Vec<PlannedArtifactDownload>)> {

@@ -1,9 +1,9 @@
 # `reflex-search`
 
-Drop-in black-box Rust SDK, C-ABI shared library (`libreflex_search`), and reference Model Context Protocol (`stdio`) server for **You.com `you-search`, `you-extract`, and Stateless System-1 `you-calibrate` (`v0.5.2` SDK · `v0.4.7` Weights)**.
+Drop-in black-box Rust SDK, C-ABI shared library (`libreflex_search`), and reference Model Context Protocol (`stdio`) server for **You.com `you-search`, `you-extract`, and Stateless System-1 `you-calibrate` (`v0.7.0` SDK · `v0.5.0` Weights)**.
 
 - **Code License (`reflex-search`, `reflex-mcp-stdio`, `skills/you-calibrate`):** [MIT](./LICENSE)
-- **Companion System-1 Weights ([`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search)):** Apache-2.0 (`int8` SIMD / Apple SME / AMX CPU inference in `~196 MB` RSS; zero GPU sidecars, zero external filter-LLM calls)
+- **Companion System-1 Weights ([`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search)):** Apache-2.0 (`int8` SIMD / Apple SME / AMX CPU inference; zero GPU sidecars, zero external filter-LLM calls)
 
 ---
 
@@ -11,7 +11,7 @@ Drop-in black-box Rust SDK, C-ABI shared library (`libreflex_search`), and refer
 
 `reflex-search` (`youdotcom-reflex-search` on `crates.io`) powers three canonical agent tools:
 - **`you-search`** — parallel multi-facet web + licensed knowledge search with System-1 Gate-1 preflight, Gate-2 unified relevance ranking, multilingual set-shape detection, and `next_step` routing (`answer` | `read` | `revise` | `stop`).
-- **`you-extract`** — concurrent webpage & PDF extraction (`1–6` URLs/batch) with SSRF protection, `128 MB` ZDR-safe `PublicPageLru`, cache-first `blend` fallback, coverage-complementary BM25 windowing (`<= 16,000` chars), and `score_extract_relevance`.
+- **`you-extract`** — concurrent webpage & PDF extraction (`1–6` URLs/batch) with SSRF protection, `128 MB` ZDR-safe `PublicPageLru`, cache-first `blend` fallback, compact H evidence selection with BM25 fallback, and `score_extract_relevance`.
 - **`you-calibrate`** — stateless in-RAM `< 4 KB` `int8` `rxa1.*` System-1 adapter fitting (`5`-fold CV + `95%` Wilson gate).
 
 Every consumer uses the **same progressive-disclosure runtime**:
@@ -19,14 +19,16 @@ Every consumer uses the **same progressive-disclosure runtime**:
 2. **Polyglot C-ABI (`libreflex_search.{so,dylib,dll}` — [`include/reflex_search.h`](./include/reflex_search.h)):** Drop-in `"search"`, `"extract"`, and `"execute"` ops for Python `ctypes`, Bun `bun:ffi`, Go `cgo`, and C/C++ — keeping multi-MB upstream SERP/document JSON inside Rust and crossing FFI once with the compact `<= 16 KB` windowed response.
 3. **Standalone MCP Server ([`examples/reflex-mcp-stdio`](./examples/reflex-mcp-stdio)):** Thin ~320-LOC `rmcp` transport wrapper around `ReflexRuntime`.
 
-### Three In-Process System-1 Stages (`youdotcom/reflex-search` `v0.4.7`)
-1. **Gate 1 — Sub-Query Preflight:** Fast-paths on-intent parallel sub-queries in `0 ms` (Unicode + CJK + short technical token aware), repairs malformed operators, deduplicates cross-turn `seen_query_hashes`, and prunes/ranks over-budget queries via `NoulHead` + `ChoiceHead`.
-2. **Gate 2 — Unified Ranking, Multilingual Set-Shape Detection, & Routing:** Scores web highlights and licensed knowledge cards on a single calibrated relevance scale (`ChoiceHead` + `ScoreHead`), estimates counterfactual full-page read utility (`noul_hit_worth_reading`), detects exhaustive list/count intents across 12+ languages (`noul_intent_is_set_shaped`), and emits `evidence_coverage_score` + `next_step` conditioned on cumulative `Progress: round=r | prior_queries=q | prior_extracts=e`.
-3. **Parallel Extract Windowing & Intent Scoring:** Enforces public-HTTP SSRF protections, selects single or dual disjoint BM25 windows (`<= 16,000` total chars/batch), scores `score_extract_relevance` against each `document_intent`, and emits actionable `search_site_scoped` recovery hints on bare-root homepages or soft-404 shells.
+### D0 only · model v0.5.0
 
-### Stateless `< 4 KB` `int8` Adapter Calibration (`you-calibrate` & `X-YDC-Adapter`)
-- Loads `calibration.json` from [`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) with pre-calibrated `< 4 KB` `int8` adapters (`reflex://adapters/catalog`, `reflex://adapters/model/<slug>`, plus `"identity"` pass-through for any uncataloged model).
-- Supports stateless in-RAM calibration (`runtime.calibrate(...)` / `you-calibrate` tool + embedded [`skills/you-calibrate`](./skills/you-calibrate/SKILL.md)), minting HMAC-SHA256 signed `rxa1.*` tokens (`< 4,096` bytes for HTTP/2 HPACK header indexing, zero server-side state, OOD fallback to universal `v0.4.7` heads).
+The SDK verifies all ten files before loading. Earlier or mixed checkpoints are rejected. D0 uses INT8 weights, a second LoRA and block-isolated attention over a consolidated search state (at most 4,096 tokens). Extraction selects compact H evidence with native BM25 fallback and reconsiders cached pages when the objective changes.
+
+Keep one `Harness` per conversation. Prepare each RPC once, reuse its parameters on retries, stage results by dispatch index and commit after all siblings complete. The host advances the search wave once per assistant turn, not once per RPC.
+
+Set `ExecuteContext.caller_model` to select one of the [13 caller defaults](skills/you-calibrate/references/adapter-presets.md). These are retrospective discovery choices, not independently confirmed gains. Unknown callers and explicit identity use unpersonalized D0.
+
+`you-calibrate` accepts [direct grouped cases](skills/you-calibrate/references/contract.md) for worth or extract relevance, not rollouts. It returns a signed token only if the quantized residual graduates. It does not search over policies.
+
 - **Production Multi-Tenant Note:** Set a private `REFLEX_ADAPTER_HMAC_SECRET` (and optional `REFLEX_ADAPTER_KID`) in production deployments.
 
 ---
@@ -52,7 +54,7 @@ Build outputs:
 
 ### 2. Model Weights (`Apache-2.0` on Hugging Face)
 
-No weight files are stored in this repository. Calling `ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await` (or C-ABI `"ensure_weights"`, or launching `reflex-mcp-stdio`) automatically streams and SHA-256-verifies all 6 checkpoint files from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.4.7` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
+No weight files are stored in this repository. Calling `ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await` (or C-ABI `"ensure_weights"`, or launching `reflex-mcp-stdio`) automatically streams and SHA-256-verifies all 10 checkpoint files from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.5.0` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
 
 ### 3. Rust Black-Box Usage (`ReflexRuntime`)
 
@@ -77,7 +79,7 @@ async fn main() -> anyhow::Result<()> {
         false,
     );
 
-    // 2. Initialize pooled runtime (reads `YDC_API_KEY`, downloads/verifies v0.4.7 weights once):
+    // 2. Initialize pooled runtime (reads `YDC_API_KEY`, downloads/verifies v0.5.0 weights once):
     let runtime = ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await?;
 
     // 3. Execute `you-search` end-to-end:
@@ -171,24 +173,13 @@ answer quality, and only sustained saturation (wait budget exhausted) degrades.
 | `REFLEX_S1_WORKERS` / `RuntimeConfig.s1_max_concurrency` | `4` | Concurrent S1 compute stages admitted before queueing. |
 | `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `10_000` | Wait budget (ms) for a compute permit, counting only permit-wait time summed across stages, before RRF fallback. `0` = never wait (a free permit is still used). |
 | `RAYON_NUM_THREADS` | auto (cgroup-aware) | Encoder thread pool; `max_in_flight()` derives from it. |
-| `EG2_WEIGHTS` | `bf16` | `int8` halves weight memory (~196 MB RSS). Quantization is **lossy** vs `bf16` (not bit-identical); ranking is stable in practice but validate on your holdout before switching. |
+| `EG2_WEIGHTS` | `int8` | Required by D0. |
 
 Per-stage S1 timing and forward-pass/token counts are reported in `_meta["you/reflex"]["s1_stages"]`
 (`plan`/`reduce`, each with `ms`, `state_passes`, `prompt_passes`, `state_tokens`, `prompt_tokens`) and
 `_meta["you/reflex"]["s1_forward_passes"]`, plus `telemetry.s1_plan` / `telemetry.s1_reduce`.
 
-**Pass-count reality (correcting the v0.5.10 report):** a typical search pays ~27 forward passes
-(~13 state + ~14 prompt) on a cold engine. The fixed criterion prompts are pre-warmed at load and the
-per-engine prompt cache memoizes them, but the **candidate scoring prompts are dynamic** (per search
-result), so real traffic still pays ~27 passes/search in steady state — the warm-cache figure of ~14
-passes is *not* the steady-state cost. Only the state encodings and fixed criteria benefit from caching.
-
-**Small arm64 Linux pods (e.g. Graviton, 2 CPU / 6 GB):** S1 fits comfortably in memory (`int8` ≈ 196 MB
-RSS), but Gate-2 ranking is CPU-bound (~7–15 s/search on 2 cores). Set `REFLEX_S1_WORKERS=2` to match the
-core count and raise `REFLEX_S1_ACQUIRE_TIMEOUT_MS` (e.g. `20_000`–`30_000`) to ride out bursts, or scale to
-4–8 CPU pods for S1-heavy load (ranking scales near-linearly with cores). On Graviton 3/4 the `BFMMLA`
-path is the default. `EG2_WEIGHTS=int8` is recommended for memory-constrained pods; it is lossy vs `bf16`,
-so confirm ranking parity on your own eval before adopting it.
+D0 search reduction uses at most three state passes, not one per candidate. Count prompt passes, preflight and per-document extraction separately.
 
 **Admission semantics.** A single wait budget (`s1_acquire_timeout_ms`) is shared across a call's S1
 stages and counts only permit-wait time (never network/compute): the plan stage only requests a permit
@@ -215,7 +206,7 @@ parse helpers and reported as warnings (falling back to defaults) rather than si
 ## Running Tests
 
 ```bash
-# Full workspace tests (Sans-I/O, black-box runtime, C-ABI, S1Engine v0.4.7, and stdio MCP):
+# Full workspace tests (Sans-I/O, black-box runtime, C-ABI, S1Engine v0.5.0, and stdio MCP):
 cargo test --workspace --release
 
 # Verify pure Sans-I/O build without tokio/reqwest:

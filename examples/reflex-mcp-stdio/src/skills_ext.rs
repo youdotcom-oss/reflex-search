@@ -1,8 +1,8 @@
 //! Thin `rmcp::model` SEP-2640 projection over `reflex_search::skills`.
 
 use reflex_search::skills::{
-    PRESETS_MD_CONTENT, PRESETS_URI, SKILL_MD_CONTENT, SKILL_MD_URI, SKILL_REFS_URI,
-    SKILL_ROOT_URI, TEMPLATE_MD_CONTENT, TEMPLATE_URI, parse_skill_frontmatter, read_skill_file,
+    SKILL_MD_CONTENT, SKILL_MD_URI, SKILL_REFS_URI, SKILL_ROOT_URI, parse_skill_frontmatter,
+    you_calibrate_skill_files,
 };
 use rmcp::{
     ErrorData as McpError,
@@ -20,11 +20,10 @@ pub fn build_you_calibrate_skill() -> Skill {
     for (k, v) in parsed.extra {
         fm = fm.with_field(k, json!(v));
     }
-    let files = vec![
-        SkillResource::from_bytes(SKILL_MD_URI, SKILL_MD_CONTENT.as_bytes()),
-        SkillResource::from_bytes(PRESETS_URI, PRESETS_MD_CONTENT.as_bytes()),
-        SkillResource::from_bytes(TEMPLATE_URI, TEMPLATE_MD_CONTENT.as_bytes()),
-    ];
+    let files = you_calibrate_skill_files()
+        .into_iter()
+        .map(|f| SkillResource::from_bytes(f.uri, f.content.as_bytes()))
+        .collect();
     let skill = Skill::new(SKILL_MD_URI, fm, SkillResources::Files(files));
     skill
         .validate()
@@ -59,9 +58,11 @@ pub fn skill_listed_resources() -> Vec<Resource> {
 }
 
 pub fn read_reflex_skill_resource(uri: &str) -> Option<ReadResourceResult> {
-    let content = read_skill_file(uri)?;
+    let f = you_calibrate_skill_files()
+        .into_iter()
+        .find(|f| f.uri == uri)?;
     Some(ReadResourceResult::new(vec![
-        ResourceContents::text(content, uri).with_mime_type("text/markdown"),
+        ResourceContents::text(f.content, uri).with_mime_type(f.mime_type),
     ]))
 }
 
@@ -70,12 +71,18 @@ pub fn read_reflex_skill_directory(uri: &str) -> Result<ReadResourceDirectoryRes
         SKILL_ROOT_URI => Ok(ReadResourceDirectoryResult::with_all_items(vec![
             Resource::new(SKILL_MD_URI, "SKILL.md").with_mime_type("text/markdown"),
             Resource::new(SKILL_REFS_URI, "references").with_mime_type(DIRECTORY_MIME_TYPE),
+            Resource::new("skill://you-calibrate/scripts", "scripts")
+                .with_mime_type(DIRECTORY_MIME_TYPE),
         ])),
-        SKILL_REFS_URI => Ok(ReadResourceDirectoryResult::with_all_items(vec![
-            Resource::new(PRESETS_URI, "adapter-presets.md").with_mime_type("text/markdown"),
-            Resource::new(TEMPLATE_URI, "eval-and-grader-template.md")
-                .with_mime_type("text/markdown"),
-        ])),
+        SKILL_REFS_URI | "skill://you-calibrate/scripts" => {
+            Ok(ReadResourceDirectoryResult::with_all_items(
+                you_calibrate_skill_files()
+                    .into_iter()
+                    .filter(|f| f.uri.starts_with(uri))
+                    .map(|f| Resource::new(f.uri, f.name).with_mime_type(f.mime_type))
+                    .collect(),
+            ))
+        }
         _ => Err(McpError::invalid_params(
             format!("Not a skill directory URI: '{uri}'"),
             None,

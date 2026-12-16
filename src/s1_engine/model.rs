@@ -84,6 +84,9 @@ fn record_prompt_pass(tokens: usize) {
 
 pub const MAX_TOKENS: usize = 1024;
 
+#[path = "model/d0_forward.rs"]
+pub(crate) mod d0_forward;
+
 #[derive(Clone, Debug)]
 pub struct LayerSpec {
     pub head_dim: usize,
@@ -298,6 +301,7 @@ pub struct Model {
     out_proj_lora: Option<LoraAdapter>,
     tokenizer: Tokenizer,
     sched: Scheduler,
+    lora2: d0_forward::SecondLora,
 }
 
 pub fn max_in_flight() -> usize {
@@ -414,8 +418,10 @@ impl Model {
             d,
         )?;
         drop(t);
+        let lora2 = d0_forward::SecondLora::load(model_dir, &cfg)?;
 
         Ok(Self {
+            lora2,
             embed_scale: (d as f32).sqrt(),
             cfg,
             mmap,
@@ -907,15 +913,33 @@ pub(crate) fn attention(
     hd: usize,
     window: Option<usize>,
 ) -> Vec<f32> {
+    attention_from(q, k, v, t, nh, kvh, hd, window, 0)
+}
+
+/// [`attention`] computing only query rows `>= q_from` (earlier rows of the output are left zero,
+/// except those sharing a 32-row block with `q_from`). `q_from == 0` is the shipped computation.
+/// Used by D0 block attention, where a block needs only its own rows.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn attention_from(
+    q: &[f32],
+    k: &[f32],
+    v: &[f32],
+    t: usize,
+    nh: usize,
+    kvh: usize,
+    hd: usize,
+    window: Option<usize>,
+    q_from: usize,
+) -> Vec<f32> {
     const QB: usize = 32;
     let (qd, kvd, groups) = (nh * hd, kvh * hd, nh / kvh);
     #[cfg(target_arch = "x86_64")]
     if let (amx_qk, true) = attention_in_bf16() {
-        return attention_amx(q, k, v, t, nh, kvh, hd, window, amx_qk);
+        return attention_amx(q, k, v, t, nh, kvh, hd, window, amx_qk, q_from);
     }
     #[cfg(target_arch = "aarch64")]
     if let (bf16_qk, true) = attention_in_bf16() {
-        return attention_bfmmla(q, k, v, t, nh, kvh, hd, window, bf16_qk);
+        return attention_bfmmla(q, k, v, t, nh, kvh, hd, window, bf16_qk, q_from);
     }
     let mut vt = vec![0.0f32; kvh * hd * t];
     vt.par_chunks_mut(t)
@@ -934,6 +958,9 @@ pub(crate) fn attention(
         let (hh, qb) = (task / nqb, task % nqb);
         let g = hh / groups;
         let (r0, r1) = (qb * QB, ((qb + 1) * QB).min(t));
+        if r1 <= q_from {
+            return;
+        }
         let (k0, k1) = match window {
             Some(w) => (r0.saturating_sub(w), (r1 - 1 + w + 1).min(t)),
             None => (0, t),
@@ -989,6 +1016,7 @@ fn attention_amx(
     hd: usize,
     window: Option<usize>,
     amx_qk: bool,
+    q_from: usize,
 ) -> Vec<f32> {
     use crate::s1_engine::simd::{amx, bf16dot, pack_pairs};
     const QB: usize = 32;
@@ -1011,6 +1039,9 @@ fn attention_amx(
         let (hh, qb) = (task / nqb, task % nqb);
         let g = hh / groups;
         let (r0, r1) = (qb * QB, ((qb + 1) * QB).min(t));
+        if r1 <= q_from {
+            return;
+        }
         let (k0, k1) = match window {
             Some(w) => (r0.saturating_sub(w), (r1 - 1 + w + 1).min(t)),
             None => (0, t),
@@ -1109,6 +1140,7 @@ fn attention_bfmmla(
     hd: usize,
     window: Option<usize>,
     bf16_qk: bool,
+    q_from: usize,
 ) -> Vec<f32> {
     use crate::s1_engine::simd::{bfmmla, pack_quads};
     const QB: usize = 32;
@@ -1141,6 +1173,9 @@ fn attention_bfmmla(
         let (hh, qb) = (task / nqb, task % nqb);
         let g = hh / groups;
         let (r0, r1) = (qb * QB, ((qb + 1) * QB).min(t));
+        if r1 <= q_from {
+            return;
+        }
         let (k0, k1) = match window {
             Some(w) => (r0.saturating_sub(w), (r1 - 1 + w + 1).min(t)),
             None => (0, t),

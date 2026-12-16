@@ -469,12 +469,7 @@ pub fn bf16_mode() -> Bf16 {
 
 // ---------------------------------------------------------------- 8-bit weights
 
-/// How `Packed` stores weights, `EG2_WEIGHTS`: the checkpoint's bf16 (`bf16`, the default), or 8-bit codes with one
-/// f32 scale per output column, half the memory: `int8` (scale: the column's largest magnitude over 127, codes
-/// rounded to the nearest, ties to even) or `fp8` (e4m3, scale: the largest magnitude over 448, codes the nearest
-/// finite e4m3, the smaller on a tie). These are the codes and scales of the browser engine's `convert.py`. The
-/// matmuls decode a panel at a time to bf16, exactly (every int8 and e4m3 value is a bf16 value), and scale their
-/// output columns, so every kernel runs as it does on bf16 weights. Any other value gives bf16.
+/// D0 requires INT8 packing with one f32 scale per output column. The loader rejects other modes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Weights {
     Bf16,
@@ -487,7 +482,8 @@ pub fn weights_mode() -> Weights {
     *MODE.get_or_init(|| match std::env::var("EG2_WEIGHTS").as_deref() {
         Ok("int8") => Weights::Int8,
         Ok("fp8") => Weights::Fp8,
-        _ => Weights::Bf16,
+        Ok("bf16") => Weights::Bf16,
+        _ => Weights::Int8,
     })
 }
 

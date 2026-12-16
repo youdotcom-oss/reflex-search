@@ -4,7 +4,6 @@ use crate::skills_ext::{
     get_reflex_skill, list_reflex_skills, read_reflex_skill_directory, read_reflex_skill_resource,
     skill_listed_resources,
 };
-pub use reflex_search::pipeline::desugar_rollouts_and_structured_items;
 use reflex_search::{
     adapter::{
         list_reflex_adapter_resources, read_reflex_adapter_resource_with_artifact,
@@ -17,10 +16,9 @@ use reflex_search::{
     },
     s1_engine::S1Engine,
     tool_specs::{
-        YOU_CALIBRATE_DESCRIPTION, YOU_CALIBRATE_TITLE, YOU_CALIBRATE_TOOL_NAME,
-        YOU_EXTRACT_DESCRIPTION, YOU_EXTRACT_TITLE, YOU_EXTRACT_TOOL_NAME, YOU_SEARCH_DESCRIPTION,
-        YOU_SEARCH_TITLE, YOU_SEARCH_TOOL_NAME, canonical_calibrate_contract,
-        canonical_extract_contract, canonical_search_contract,
+        YOU_CALIBRATE_TOOL_NAME, YOU_EXTRACT_DESCRIPTION, YOU_EXTRACT_TITLE, YOU_EXTRACT_TOOL_NAME,
+        YOU_SEARCH_DESCRIPTION, YOU_SEARCH_TITLE, YOU_SEARCH_TOOL_NAME,
+        canonical_calibrate_contract, canonical_extract_contract, canonical_search_contract,
     },
 };
 use rmcp::{
@@ -179,15 +177,15 @@ pub fn build_calibrate_tool() -> Tool {
         .clone();
     let mut tool = Tool::new(
         YOU_CALIBRATE_TOOL_NAME,
-        YOU_CALIBRATE_DESCRIPTION,
+        contract.description,
         Arc::new(input_map),
     )
-    .with_title(YOU_CALIBRATE_TITLE)
+    .with_title(contract.title)
     .with_annotations(
         ToolAnnotations::new()
-            .read_only(true)
-            .destructive(false)
-            .open_world(true),
+            .read_only(contract.read_only_hint)
+            .destructive(contract.destructive_hint)
+            .open_world(contract.open_world_hint),
     );
     tool.output_schema = Some(Arc::new(output_map));
     tool

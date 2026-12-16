@@ -2,29 +2,21 @@
 //! shared across Rust `stdio` MCP, Bun HTTP MCP (`/mcp/reflex`), and Python `ydc_grounded_inference` (`web_auto`).
 
 use crate::adapter::{
-    AdapterPolicyWire, VerifiedReflexAdapter, expected_fingerprint_for_artifact,
-    fit_calibrated_adapter_from_cases_with_artifact, fit_joint_calibrated_adapter_with_artifact,
-    resolve_adapter_active_kid, resolve_adapter_hmac_secret,
-    resolve_base_adapter_prior_with_artifact, resolve_inbound_reflex_adapter_with_artifact,
+    VerifiedReflexAdapter, resolve_adapter_active_kid, resolve_adapter_hmac_secret,
+    resolve_inbound_reflex_adapter_with_artifact,
 };
-use crate::bm25::{
-    compute_batch_extract_window_budget, select_bm25_judge_snippets,
-    select_bm25_window_with_override,
-};
+use crate::bm25::{compute_batch_extract_window_budget, select_bm25_window_with_override};
 use crate::judge::{
     CandidateKnowledgeHit, CandidateWebHit, DocToScore, build_extract_recovery_hint_with_floor,
-    encode_calibration_cases_with_s1, preflight_sub_queries_with_s1,
-    rank_and_route_with_s1_with_progress, score_extracted_docs_with_s1_adapted,
-    short_url_with_path,
+    preflight_sub_queries_with_s1, rank_and_route_with_s1_with_progress,
+    score_extracted_docs_with_s1_adapted,
 };
 use crate::page_cache::PublicPageLru;
 use crate::s1_engine::S1Engine;
 use crate::schemas::{
-    CalibrateCaseInput, CalibrateDocKind, CalibrateInput, CalibrateOutput, CalibrateRolloutInput,
-    CalibrateStructuredItemInput, CalibrateStructuredKind, CalibrateTarget, ExtractFormat,
-    ExtractionSource, FanoutExtractInput, FanoutExtractOutput, FanoutExtractedDocument,
-    FanoutSearchInput, FanoutSearchOutput, FanoutSubQueryInput, NextStepHint, PerceivedDifficulty,
-    SearchExtractionMode, UnifiedEvidenceItem,
+    ExtractFormat, ExtractionSource, FanoutExtractInput, FanoutExtractOutput,
+    FanoutExtractedDocument, FanoutSearchInput, FanoutSearchOutput, FanoutSubQueryInput,
+    NextStepHint, PerceivedDifficulty, SearchExtractionMode, UnifiedEvidenceItem,
 };
 use crate::search::{
     ZERO_RESULT_RETRY_GUIDANCE, compute_recommended_next_difficulty,
@@ -370,13 +362,68 @@ fn coerce_extract_args(raw_args: &mut Value) {
 }
 
 /// Pure Sans-I/O `you-search` Stage 1: input validation, Round-1 governance, hash dedupe, and Gate-1 S1 preflight.
+fn covered_branch(subs: &[FanoutSubQueryInput], mode: u8) -> Option<usize> {
+    if mode == 0 || subs.len() < 3 {
+        return None;
+    }
+    let mut terms = Vec::new();
+    let mut options = None;
+    for s in subs {
+        if s.freshness.is_some()
+            || s.offset.is_some()
+            || s.extraction_source.is_some()
+            || s.exclude_domains.is_some()
+            || s.query.contains([':', '(', ')', '|', '+', '*', '“', '”'])
+            || s.query
+                .split_whitespace()
+                .any(|w| w.starts_with('-') || matches!(w, "OR" | "AND" | "NOT"))
+        {
+            return None;
+        }
+        let mut opts = serde_json::to_value(s).ok()?;
+        opts.as_object_mut()?.remove("query");
+        if options.as_ref().is_some_and(|o| *o != opts) {
+            return None;
+        }
+        options = Some(opts);
+        let mut tokens = HashSet::new();
+        let mut quoted = false;
+        for part in s.query.split('"') {
+            if quoted {
+                tokens.insert(format!("\"{part}\""));
+            } else {
+                tokens.extend(part.split_whitespace().map(str::to_owned));
+            }
+            quoted = !quoted;
+        }
+        if !quoted || tokens.is_empty() {
+            return None;
+        }
+        terms.push(tokens);
+    }
+    (1..terms.len()).rev().find(|&i| {
+        let mut others = terms
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, set)| set);
+        if mode == 1 {
+            others.any(|set| terms[i].is_subset(set))
+        } else {
+            terms[i]
+                .iter()
+                .all(|v| others.clone().any(|set| set.contains(v)))
+        }
+    })
+}
+
 /// Shared round/difficulty/ceiling computation for `search_plan` and the `search_plan_needs_s1`
 /// admission predicate (kept in one place so the predicate cannot drift from the planner).
 fn search_round_and_ceiling(
     parsed: &FanoutSearchInput,
     ctx: &PlanContext,
     adapter: Option<&VerifiedReflexAdapter>,
-    adapter_explicit: bool,
+    _adapter_explicit: bool,
 ) -> (u8, PerceivedDifficulty, &'static str, usize) {
     let caller_difficulty = parsed.perceived_difficulty;
     let inferred_prior_round = if parsed
@@ -389,19 +436,7 @@ fn search_round_and_ceiling(
         None
     };
     let base_round = parsed.round.or(inferred_prior_round).unwrap_or(1);
-    let bypass_host_round = adapter_explicit
-        && adapter.is_some_and(|a| {
-            a.next_step_stop.is_none()
-                && a.policy.round2_hard_ceiling.is_none()
-                && a.policy.round3_max_extract_urls.is_none()
-                && a.policy.min_answer_round.is_none()
-                && a.policy.broad_taper_round.is_none()
-        });
-    let round = if bypass_host_round {
-        base_round.clamp(1, 15)
-    } else {
-        base_round.max(ctx.host_round.unwrap_or(1)).clamp(1, 15)
-    };
+    let round = base_round.max(ctx.host_round.unwrap_or(1)).clamp(1, 15);
     let (perceived_difficulty, difficulty_source) = if round == 1 {
         (PerceivedDifficulty::Medium, "round1_default")
     } else if let Some(cd) = caller_difficulty {
@@ -759,6 +794,22 @@ pub fn search_plan(
         detail: Some(format!("ceiling={ceiling} pruned_by_s1={pruned_by_s1}")),
     });
 
+    if !ctx.zdr_bypass
+        && perceived_difficulty != PerceivedDifficulty::Hard
+        && caller_difficulty != Some(PerceivedDifficulty::Hard)
+        && let Some(modes) = active_adapter
+            .as_ref()
+            .and_then(|a| a.policy.covered_branch)
+        && let Some(i) = covered_branch(&accepted_subs, modes[usize::from(round > 1)])
+    {
+        accepted_subs.remove(i);
+        prune_events.push(PruneTraceEvent {
+            stage: "personal_branch".into(),
+            kept: accepted_subs.len(),
+            dropped: 1,
+            detail: Some(i.to_string()),
+        });
+    }
     let mut branches = Vec::with_capacity(accepted_subs.len());
     for (branch_idx, sub) in accepted_subs.into_iter().enumerate() {
         let Ok(prep) = prepare_fanout_sub_query(&sub, round) else {
@@ -1039,15 +1090,28 @@ pub fn search_reduce(
             }
         }
     }
+    // Equal RRF scores are common (same rank in different branches). Break ties by first branch,
+    // native rank, then URL so the fused order does not depend on hash iteration order.
     let mut deduped_web: Vec<CandidateWebHit> = hit_map.into_values().collect();
     deduped_web.sort_by(|a, b| {
         b.rrf_score
             .partial_cmp(&a.rrf_score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                let key = |h: &CandidateWebHit| {
+                    (
+                        h.matched_branches.first().copied().unwrap_or(usize::MAX),
+                        h.native_rank,
+                    )
+                };
+                key(a).cmp(&key(b)).then_with(|| a.url.cmp(&b.url))
+            })
     });
 
     let mut know_map: HashMap<String, CandidateKnowledgeHit> = HashMap::new();
-    for b in &batches {
+    // First (branch, native rank) at which each knowledge result appeared, for tie-breaking.
+    let mut know_first_seen: HashMap<String, (usize, usize)> = HashMap::new();
+    for (b_idx, b) in batches.iter().enumerate() {
         if let Some(knows) = b.data["results"]["knowledge"].as_array() {
             for (k_idx, k) in knows.iter().enumerate() {
                 let title = k["title"].as_str().unwrap_or("");
@@ -1077,6 +1141,7 @@ pub fn search_reduce(
                                 .collect()
                         })
                         .unwrap_or_default();
+                    know_first_seen.insert(k_key.clone(), (b_idx, k_idx));
                     know_map.insert(
                         k_key,
                         CandidateKnowledgeHit {
@@ -1094,12 +1159,19 @@ pub fn search_reduce(
             }
         }
     }
-    let mut deduped_know: Vec<CandidateKnowledgeHit> = know_map.into_values().collect();
-    deduped_know.sort_by(|a, b| {
+    let mut keyed_know: Vec<(String, CandidateKnowledgeHit)> = know_map.into_iter().collect();
+    keyed_know.sort_by(|(ka, a), (kb, b)| {
         b.rrf_score
             .partial_cmp(&a.rrf_score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                know_first_seen
+                    .get(ka)
+                    .cmp(&know_first_seen.get(kb))
+                    .then_with(|| ka.cmp(kb))
+            })
     });
+    let deduped_know: Vec<CandidateKnowledgeHit> = keyed_know.into_iter().map(|(_, k)| k).collect();
 
     let accepted_subs: Vec<FanoutSubQueryInput> =
         state.branches.iter().map(|b| b.sub_query.clone()).collect();
@@ -1119,6 +1191,7 @@ pub fn search_reduce(
     let mut highlights_sufficient_prob: Option<f64> = None;
     let mut next_step: NextStepHint;
     let mut next_step_reason: String;
+    let mut policy_change = None;
     let mut recommended_extract_urls: Vec<String>;
     let used_s1: bool;
     let s1_backend: &'static str;
@@ -1146,6 +1219,9 @@ pub fn search_reduce(
         highlights_sufficient_prob = g2.highlights_sufficient_prob;
         next_step = g2.next_step;
         next_step_reason = g2.next_step_reason;
+        {
+            policy_change = g2.policy_change;
+        }
         recommended_extract_urls = g2.recommended_extract_urls;
     } else {
         used_s1 = false;
@@ -1365,7 +1441,7 @@ pub fn search_reduce(
     );
 
     let mut reflex_meta = Map::new();
-    reflex_meta.insert("schema_version".to_string(), json!("0.4.6"));
+    reflex_meta.insert("schema_version".to_string(), json!("0.5.0"));
     reflex_meta.insert("round".to_string(), json!(round));
     reflex_meta.insert("turn".to_string(), json!(state.turn));
     if let Some(tr) = state.turns_remaining {
@@ -1389,6 +1465,12 @@ pub fn search_reduce(
         "recommended_difficulty_next_round".to_string(),
         json!(recommended_next_difficulty.as_str()),
     );
+    if let Some(change) = policy_change {
+        reflex_meta.insert("study_policy_change".to_string(), json!(change));
+    }
+    if let Some(e) = prune_events.iter().find(|e| e.stage == "personal_branch") {
+        reflex_meta.insert("study_branch_slot".into(), json!(e.detail));
+    }
     reflex_meta.insert("queries_proposed".to_string(), json!(state.proposed_count));
     reflex_meta.insert("queries_accepted".to_string(), json!(accepted_subs.len()));
     reflex_meta.insert(
@@ -1464,6 +1546,8 @@ pub struct PreResolvedExtractSlot {
     pub html: Option<String>,
     pub error: Option<String>,
     pub ssrf_blocked: bool,
+    #[serde(skip)]
+    indexed_source: Option<(String, Arc<crate::evidence::Index>)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1625,6 +1709,7 @@ pub fn extract_plan(
                     html: None,
                     error: Some(ssrf_err),
                     ssrf_blocked: true,
+                    indexed_source: None,
                 }),
             });
             continue;
@@ -1662,6 +1747,7 @@ pub fn extract_plan(
                     title: cached.title,
                     extracted: true,
                     markdown: windowed_md,
+                    indexed_source: cached.index.map(|idx| (cached.full_md, idx)),
                     html: cached
                         .full_html
                         .map(|h| truncate_chars(&h, per_doc_max_chars)),
@@ -1757,9 +1843,14 @@ pub fn extract_reduce(
     state: ExtractPlanState,
     responses: &[UpstreamExtractSlotResponse],
 ) -> ToolWireResponse {
-    extract_reduce_impl(engine, state, responses, |url, formats, title, md, html| {
-        page_cache.put(url, formats, title, md, html);
-    })
+    extract_reduce_impl(
+        engine,
+        state,
+        responses,
+        |url, formats, title, md, html, index| {
+            page_cache.put_indexed(url, formats, title, md, html, index);
+        },
+    )
 }
 
 /// Like [`extract_reduce`] but takes a shared `&Mutex<PublicPageLru>`: S1 scoring runs **without**
@@ -1770,19 +1861,49 @@ pub fn extract_reduce_shared(
     state: ExtractPlanState,
     responses: &[UpstreamExtractSlotResponse],
 ) -> ToolWireResponse {
-    extract_reduce_impl(engine, state, responses, |url, formats, title, md, html| {
-        page_cache
-            .lock()
-            .expect("page_cache lock")
-            .put(url, formats, title, md, html);
-    })
+    extract_reduce_impl(
+        engine,
+        state,
+        responses,
+        |url, formats, title, md, html, index| {
+            page_cache
+                .lock()
+                .expect("page_cache lock")
+                .put_indexed(url, formats, title, md, html, index);
+        },
+    )
+}
+
+fn select_window(
+    engine: Option<&S1Engine>,
+    index: Option<&Arc<crate::evidence::Index>>,
+    text: &str,
+    goal: &str,
+    baseline: String,
+    max: usize,
+) -> String {
+    if let (Some(e), Some(idx)) = (engine, index) {
+        let cost = |s: &str| e.d0_encode_piece(s).len();
+        return idx
+            .select(text, goal, &baseline, max, cost(&baseline), cost)
+            .text;
+    }
+
+    baseline
 }
 
 fn extract_reduce_impl(
     engine: Option<&S1Engine>,
     state: ExtractPlanState,
     responses: &[UpstreamExtractSlotResponse],
-    mut write_cache: impl FnMut(&str, &[&str], String, String, Option<String>),
+    mut write_cache: impl FnMut(
+        &str,
+        &[&str],
+        String,
+        String,
+        Option<String>,
+        Option<Arc<crate::evidence::Index>>,
+    ),
 ) -> ToolWireResponse {
     let secret = resolve_adapter_hmac_secret();
     let active_kid = resolve_adapter_active_kid();
@@ -1825,7 +1946,18 @@ fn extract_reduce_impl(
                 document_intent: slot.document_intent.clone(),
                 title: pre.title.clone(),
                 extracted: pre.extracted,
-                markdown: pre.markdown.clone(),
+                markdown: if let Some((body, idx)) = &pre.indexed_source {
+                    select_window(
+                        engine,
+                        Some(idx),
+                        body,
+                        &slot.document_intent,
+                        pre.markdown.clone(),
+                        state.per_doc_max_chars,
+                    )
+                } else {
+                    pre.markdown.clone()
+                },
                 html: pre.html.clone(),
                 error: pre.error.clone(),
                 ssrf_blocked: pre.ssrf_blocked,
@@ -1905,6 +2037,7 @@ fn extract_reduce_impl(
         let resolved_url = raw_json["url"].as_str().unwrap_or(&slot.url).to_string();
         let resolved_title = raw_json["title"].as_str().unwrap_or("").to_string();
 
+        let index = engine.and_then(|_| crate::evidence::Index::build(full_md));
         if extracted && slot.can_use_lru && !resp.upstream_zdr {
             let fmt_refs: Vec<&str> = slot.formats.iter().map(String::as_str).collect();
             // Cache write only; S1 scoring below runs without any cache lock held.
@@ -1914,6 +2047,7 @@ fn extract_reduce_impl(
                 resolved_title.clone(),
                 full_md.to_string(),
                 full_html.map(ToString::to_string),
+                index.clone(),
             );
         }
 
@@ -1935,7 +2069,14 @@ fn extract_reduce_impl(
             document_intent: slot.document_intent.clone(),
             title: resolved_title,
             extracted,
-            markdown: windowed_md,
+            markdown: select_window(
+                engine,
+                index.as_ref(),
+                full_md,
+                &slot.document_intent,
+                windowed_md,
+                state.per_doc_max_chars,
+            ),
             html: full_html.map(|h| truncate_chars(h, state.per_doc_max_chars)),
             error: None,
             ssrf_blocked: false,
@@ -2044,7 +2185,7 @@ fn extract_reduce_impl(
     );
 
     let mut reflex_meta = Map::new();
-    reflex_meta.insert("schema_version".to_string(), json!("0.4.6"));
+    reflex_meta.insert("schema_version".to_string(), json!("0.5.0"));
     reflex_meta.insert("round".to_string(), json!(state.round));
     reflex_meta.insert("turn".to_string(), json!(state.turn));
     if let Some(tr) = state.turns_remaining {
@@ -2098,421 +2239,6 @@ fn extract_reduce_impl(
     }
 }
 
-/// Desugars Option A `rollouts[]` and Option B `items[]` into canonical `v0.4.6` `st.z` templates + inferred policy.
-pub fn desugar_rollouts_and_structured_items(
-    rollouts: &[CalibrateRolloutInput],
-    items: &[CalibrateStructuredItemInput],
-) -> (
-    Vec<CalibrateCaseInput>,
-    Vec<CalibrateCaseInput>,
-    Vec<CalibrateCaseInput>,
-    Option<AdapterPolicyWire>,
-) {
-    let mut worth_cases = Vec::new();
-    let mut ext_cases = Vec::new();
-    let mut stop_cases = Vec::new();
-
-    for it in items.iter().take(300) {
-        let intent_clean = it.intent.split_whitespace().collect::<Vec<_>>().join(" ");
-        let intent_trunc: String = intent_clean.chars().take(380).collect();
-        match it.kind {
-            CalibrateStructuredKind::SearchHit => {
-                let u_short = short_url_with_path(it.url.as_deref().unwrap_or("https://web/"), 75);
-                let title_trunc: String = it
-                    .title
-                    .as_deref()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(95)
-                    .collect();
-                let snip_trunc: String = it
-                    .snippet
-                    .as_deref()
-                    .unwrap_or("")
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .take(360)
-                    .collect();
-                let sq_trunc: String = it
-                    .sub_query
-                    .as_deref()
-                    .unwrap_or(&intent_trunc)
-                    .chars()
-                    .take(240)
-                    .collect();
-                let rank = it.native_rank.unwrap_or(1).max(1);
-                worth_cases.push(CalibrateCaseInput {
-                    doc_kind: CalibrateDocKind::SearchHit,
-                    text: format!(
-                        "Intent: {intent_trunc}\nSub-query: {sq_trunc}\nReturn kind: web_highlight\nSource: [#{rank}] {u_short} | {title_trunc}\nExcerpt: {snip_trunc}"
-                    ),
-                    outcome: it.outcome,
-                    weight: it.weight,
-                    group_id: None,
-                });
-            }
-            CalibrateStructuredKind::ExtractedDoc => {
-                let u_short = short_url_with_path(it.url.as_deref().unwrap_or("https://web/"), 80);
-                let title_trunc =
-                    truncate_chars(&collapse_ws(it.title.as_deref().unwrap_or(&u_short)), 140);
-                let md_raw = it.markdown.as_deref().unwrap_or("");
-                let snip = select_bm25_judge_snippets(md_raw, Some(&intent_trunc), 220, 680);
-                ext_cases.push(CalibrateCaseInput {
-                    doc_kind: CalibrateDocKind::ExtractedDoc,
-                    text: format!(
-                        "Intent: {intent_trunc}\nSource: {u_short} | {title_trunc}\nLead: {}\nMatched Window: {}",
-                        truncate_chars(&snip.lead, 220),
-                        truncate_chars(&snip.matched_window, 680)
-                    ),
-                    outcome: it.outcome,
-                    weight: it.weight,
-                    group_id: None,
-                });
-            }
-            CalibrateStructuredKind::RoundSummary => {
-                let sum_trunc: String = it
-                    .snippet
-                    .as_deref()
-                    .unwrap_or("")
-                    .chars()
-                    .take(1200)
-                    .collect();
-                let summary_text = format!(
-                    "Intent: {intent_trunc}\nDifficulty: medium\nProgress: round=1 | prior_queries=0 | prior_extracts=0\nSub-queries (1): {intent_trunc}\nTop fused returns (5 total):\n{sum_trunc}"
-                );
-                stop_cases.push(CalibrateCaseInput {
-                    doc_kind: CalibrateDocKind::EvidencePack,
-                    text: summary_text,
-                    outcome: it.outcome,
-                    weight: it.weight,
-                    group_id: None,
-                });
-            }
-        }
-    }
-
-    let mut exhausted_count = 0usize;
-    let mut zero_ext_count = 0usize;
-    for (r_idx, r) in rollouts.iter().take(150).enumerate() {
-        let rollout_group = r
-            .task_id
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| format!("task:{}", s.trim()))
-            .unwrap_or_else(|| format!("rollout:{r_idx}"));
-        let max_t = r.max_turns.unwrap_or(15).max(1);
-        let exhausted = r.turns_used >= max_t && !r.task_passed;
-        if exhausted {
-            exhausted_count += 1;
-        }
-        let cited_keys: HashSet<String> = r.cited_urls.iter().map(|u| dedupe_url_key(u)).collect();
-
-        let mut extracted_meta: HashMap<String, (bool, f64)> = HashMap::new();
-        let mut extract_call_count = 0usize;
-        for tc in &r.tool_calls {
-            if matches!(
-                tc.tool.as_str(),
-                "you-extract" | "you_extract" | "reflex-extract" | "reflex_extract" | "extract"
-            ) {
-                extract_call_count += 1;
-                let doc_intent = tc
-                    .arguments
-                    .get("document_intent")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Verify primary source facts");
-                if let Some(docs) = tc.result.get("results").and_then(Value::as_array) {
-                    for d in docs {
-                        let Some(url) = d.get("url").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        let key = dedupe_url_key(url);
-                        let meets = d
-                            .get("meets_intent")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let score = d
-                            .get("intent_match_score")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(0.5);
-                        extracted_meta.insert(key.clone(), (meets, score));
-
-                        let is_cited = cited_keys.contains(&key);
-                        let ext_outcome = if r.task_passed {
-                            if is_cited || (cited_keys.is_empty() && meets) {
-                                Some(true)
-                            } else if !cited_keys.is_empty() {
-                                Some(false)
-                            } else {
-                                None
-                            }
-                        } else if !is_cited && (!meets || exhausted || !cited_keys.is_empty()) {
-                            Some(false)
-                        } else {
-                            None
-                        };
-
-                        if let Some(out_b) = ext_outcome
-                            && ext_cases.len() < 240
-                        {
-                            let per_doc_intent = d
-                                .get("document_intent")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.trim().is_empty())
-                                .unwrap_or(doc_intent);
-                            let u_short = short_url_with_path(url, 80);
-                            let raw_title = d.get("title").and_then(Value::as_str).unwrap_or("");
-                            let t_clean = truncate_chars(
-                                &collapse_ws(if raw_title.trim().is_empty() {
-                                    &u_short
-                                } else {
-                                    raw_title
-                                }),
-                                140,
-                            );
-                            let intent_clean = truncate_chars(&collapse_ws(per_doc_intent), 380);
-                            let md_raw = d.get("markdown").and_then(Value::as_str).unwrap_or("");
-                            let snip =
-                                select_bm25_judge_snippets(md_raw, Some(per_doc_intent), 220, 680);
-                            ext_cases.push(CalibrateCaseInput {
-                                doc_kind: CalibrateDocKind::ExtractedDoc,
-                                text: format!(
-                                    "Intent: {intent_clean}\nSource: {u_short} | {t_clean}\nLead: {}\nMatched Window: {}",
-                                    truncate_chars(&snip.lead, 220),
-                                    truncate_chars(&snip.matched_window, 680)
-                                ),
-                                outcome: out_b,
-                                weight: Some(1.0),
-                                group_id: Some(rollout_group.clone()),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        if extract_call_count == 0 {
-            zero_ext_count += 1;
-        }
-
-        let last_search_idx = r.tool_calls.iter().rposition(|tc| {
-            matches!(
-                tc.tool.as_str(),
-                "you-search" | "you_search" | "reflex-search" | "reflex_search" | "search"
-            )
-        });
-
-        let mut running_prior_queries = 0usize;
-        let mut running_prior_extracts = 0usize;
-        for (tc_idx, tc) in r.tool_calls.iter().enumerate() {
-            if matches!(
-                tc.tool.as_str(),
-                "you-extract" | "you_extract" | "reflex-extract" | "reflex_extract" | "extract"
-            ) {
-                let n_ext = tc
-                    .arguments
-                    .get("requests")
-                    .or_else(|| tc.arguments.get("urls"))
-                    .and_then(Value::as_array)
-                    .map_or(1, Vec::len);
-                running_prior_extracts = (running_prior_extracts + n_ext).min(128);
-                continue;
-            }
-            if !matches!(
-                tc.tool.as_str(),
-                "you-search" | "you_search" | "reflex-search" | "reflex_search" | "search"
-            ) {
-                continue;
-            }
-            let cur_prior_queries = tc
-                .arguments
-                .get("seen_query_hashes")
-                .and_then(Value::as_array)
-                .map_or(running_prior_queries, Vec::len)
-                .min(128);
-            let cur_prior_extracts = tc
-                .arguments
-                .get("seen_extract_urls")
-                .and_then(Value::as_array)
-                .map_or(running_prior_extracts, Vec::len)
-                .min(128);
-            let is_last_search = last_search_idx == Some(tc_idx);
-            let intent = tc
-                .arguments
-                .get("intent")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let sq_vec: Vec<String> = tc
-                .arguments
-                .get("sub_queries")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|q| q.get("query").and_then(Value::as_str))
-                        .filter(|s| !s.trim().is_empty())
-                        .map(ToString::to_string)
-                        .collect()
-                })
-                .unwrap_or_default();
-            let first_sq = sq_vec.first().map_or(intent, String::as_str);
-            let round = tc
-                .arguments
-                .get("round")
-                .and_then(Value::as_u64)
-                .unwrap_or(1) as usize;
-            let diff_str = tc
-                .result
-                .get("perceived_difficulty")
-                .or_else(|| tc.arguments.get("perceived_difficulty"))
-                .and_then(Value::as_str)
-                .unwrap_or("medium");
-
-            if let Some(ev) = tc.result.get("evidence").and_then(Value::as_array) {
-                let intent_380 = truncate_chars(&collapse_ws(intent), 380);
-                let mut summary_lines = Vec::new();
-                for (idx, hit) in ev.iter().enumerate() {
-                    let Some(url) = hit.get("url").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let key = dedupe_url_key(url);
-                    let u_short = short_url_with_path(url, 75);
-                    let title = collapse_ws(hit.get("title").and_then(Value::as_str).unwrap_or(""));
-                    let snippet = collapse_ws(
-                        hit.get("highlights")
-                            .or_else(|| hit.get("snippet"))
-                            .and_then(Value::as_str)
-                            .unwrap_or(""),
-                    );
-                    let matched_sq = hit
-                        .get("matched_query")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or(first_sq);
-                    if summary_lines.len() < 5 {
-                        summary_lines.push(format!(
-                            "{}. [{}] {}: {}",
-                            summary_lines.len() + 1,
-                            u_short,
-                            truncate_chars(&title, 95),
-                            truncate_chars(&snippet, 210)
-                        ));
-                    }
-
-                    if let Some(&(meets, _)) = extracted_meta.get(&key) {
-                        let is_cited = cited_keys.contains(&key);
-                        let w_outcome = if r.task_passed {
-                            if is_cited || (cited_keys.is_empty() && meets) {
-                                Some(true)
-                            } else if !cited_keys.is_empty() {
-                                Some(false)
-                            } else {
-                                None
-                            }
-                        } else if !is_cited && (!meets || exhausted || !cited_keys.is_empty()) {
-                            Some(false)
-                        } else {
-                            None
-                        };
-                        if let Some(out_b) = w_outcome
-                            && worth_cases.len() < 240
-                        {
-                            let rank = idx + 1;
-                            worth_cases.push(CalibrateCaseInput {
-                                doc_kind: CalibrateDocKind::SearchHit,
-                                text: format!(
-                                    "Intent: {intent_380}\nSub-query: {}\nReturn kind: web_highlight\nSource: [#{rank}] {u_short} | {}\nExcerpt: {}",
-                                    truncate_chars(matched_sq, 240),
-                                    truncate_chars(&title, 95),
-                                    truncate_chars(&snippet, 360)
-                                ),
-                                outcome: out_b,
-                                weight: Some(1.0),
-                                group_id: Some(rollout_group.clone()),
-                            });
-                        }
-                    }
-                }
-
-                if !summary_lines.is_empty() && stop_cases.len() < 240 {
-                    let stop_outcome = if is_last_search && r.task_passed && !exhausted {
-                        Some(true)
-                    } else if (!is_last_search && r.task_passed) || (exhausted && round <= 2) {
-                        Some(false)
-                    } else {
-                        None
-                    };
-                    if let Some(s_out) = stop_outcome {
-                        let sub_joined = truncate_chars(
-                            &sq_vec
-                                .iter()
-                                .take(4)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join(" ; "),
-                            260,
-                        );
-                        let sub_hdr = if sub_joined.is_empty() {
-                            "(none)"
-                        } else {
-                            &sub_joined
-                        };
-                        let ev_text = format!(
-                            "Intent: {intent_380}\nDifficulty: {diff_str}\nProgress: round={} | prior_queries={cur_prior_queries} | prior_extracts={cur_prior_extracts}\nSub-queries ({}): {sub_hdr}\nTop fused returns ({} total):\n{}",
-                            round.max(1),
-                            sq_vec.len().max(1),
-                            ev.len(),
-                            summary_lines.join("\n")
-                        );
-                        stop_cases.push(CalibrateCaseInput {
-                            doc_kind: CalibrateDocKind::EvidencePack,
-                            text: ev_text,
-                            outcome: s_out,
-                            weight: Some(1.0),
-                            group_id: Some(rollout_group.clone()),
-                        });
-                    }
-                }
-            }
-            running_prior_queries = (running_prior_queries + sq_vec.len().max(1)).min(128);
-        }
-    }
-
-    let inferred_pol = if !rollouts.is_empty() {
-        let total = rollouts.len() as f64;
-        let ex_rate = (exhausted_count as f64) / total;
-        let z_rate = (zero_ext_count as f64) / total;
-        if ex_rate >= 0.22 {
-            Some(AdapterPolicyWire {
-                round2_hard_ceiling: Some(7),
-                round3_max_extract_urls: Some(1),
-                bm25_secondary_peak_ratio: Some(0.64),
-                bare_root_min_score: None,
-                broad_taper_round: Some(6),
-                ..Default::default()
-            })
-        } else if z_rate >= 0.15 {
-            Some(AdapterPolicyWire {
-                round2_hard_ceiling: None,
-                round3_max_extract_urls: Some(2),
-                bm25_secondary_peak_ratio: Some(0.55),
-                bare_root_min_score: None,
-                doc_meets_intent_floor: Some(0.42),
-                min_answer_round: Some(3),
-                ..Default::default()
-            })
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    (worth_cases, ext_cases, stop_cases, inferred_pol)
-}
-
 /// Stateless `you-calibrate` execution over `S1Engine`.
 pub fn calibrate(engine: Option<&S1Engine>, mut raw_args: Value) -> ToolWireResponse {
     if let Some(obj) = raw_args.as_object_mut() {
@@ -2524,177 +2250,13 @@ pub fn calibrate(engine: Option<&S1Engine>, mut raw_args: Value) -> ToolWireResp
             "Error: Calibration payload exceeds 16777216 byte limit ({payload_len} bytes)."
         ));
     }
-    let parsed: CalibrateInput = match serde_json::from_value(raw_args) {
-        Ok(v) => v,
-        Err(e) => return ToolWireResponse::error(format!("Error: {e}")),
-    };
-
-    let base_adapter_ref = parsed
-        .base_adapter
-        .as_deref()
-        .or(parsed.preset_base.as_deref());
-    let secret = resolve_adapter_hmac_secret();
-    let kid = resolve_adapter_active_kid();
-
-    let artifact_cal = engine.map(S1Engine::artifact_calibration);
-    let active_fp = expected_fingerprint_for_artifact(artifact_cal).to_string();
-    let schema_ver = "0.4.6";
-
-    if !parsed.rollouts.is_empty() || !parsed.items.is_empty() {
-        let (worth_raw, ext_raw, stop_raw, inferred_pol) =
-            desugar_rollouts_and_structured_items(&parsed.rollouts, &parsed.items);
-        if worth_raw.is_empty() && ext_raw.is_empty() && stop_raw.is_empty() {
-            return ToolWireResponse::error(
-                "Error: No observable search/extract calibration states found in supplied rollouts/items.",
-            );
-        }
-
-        let mut s1_latency_ms = 0u64;
-        let mut enc_worth = Vec::new();
-        let mut enc_ext = Vec::new();
-        let mut enc_stop = Vec::new();
-
-        if !worth_raw.is_empty() {
-            let Some((v, dt)) =
-                encode_calibration_cases_with_s1(engine, CalibrateTarget::WorthReading, &worth_raw)
-            else {
-                return ToolWireResponse::error(
-                    "Error: System 1 encoder unavailable for you-calibrate.",
-                );
-            };
-            enc_worth = v;
-            s1_latency_ms += dt;
-        }
-        if !ext_raw.is_empty() {
-            let Some((v, dt)) = encode_calibration_cases_with_s1(
-                engine,
-                CalibrateTarget::ExtractRelevance,
-                &ext_raw,
-            ) else {
-                return ToolWireResponse::error(
-                    "Error: System 1 encoder unavailable for you-calibrate.",
-                );
-            };
-            enc_ext = v;
-            s1_latency_ms += dt;
-        }
-        if !stop_raw.is_empty() {
-            let Some((v, dt)) =
-                encode_calibration_cases_with_s1(engine, CalibrateTarget::NextStepStop, &stop_raw)
-            else {
-                return ToolWireResponse::error(
-                    "Error: System 1 encoder unavailable for you-calibrate.",
-                );
-            };
-            enc_stop = v;
-            s1_latency_ms += dt;
-        }
-
-        let joint = match fit_joint_calibrated_adapter_with_artifact(
-            artifact_cal,
-            &enc_worth,
-            &enc_ext,
-            &enc_stop,
-            base_adapter_ref,
-            inferred_pol.as_ref(),
-            parsed.policy_overrides.as_ref(),
-            40,
-            &secret,
-            &kid,
-        ) {
-            Ok(j) => j,
-            Err(e) => return ToolWireResponse::error(format!("Error: {e}")),
-        };
-
-        let byte_length = joint.adapter_token.as_ref().map(String::len);
-        let out = CalibrateOutput {
-            graduated: joint.graduated,
-            encoder_fingerprint: active_fp,
-            kid,
-            cv_report: joint.cv_report,
-            blind_spots_summary: joint.blind_spots_summary,
-            adapter_token: joint.adapter_token,
-            fallback_adapter_token: joint.fallback_adapter_token,
-            byte_length,
-        };
-
-        let mut reflex_meta = Map::new();
-        reflex_meta.insert("schema_version".to_string(), json!(schema_ver));
-        reflex_meta.insert("mode".to_string(), json!("joint-int8"));
-        reflex_meta.insert("graduated".to_string(), json!(out.graduated));
-        reflex_meta.insert("s1_backend".to_string(), json!("rust-cpu"));
-        reflex_meta.insert("s1_latency_ms".to_string(), json!(s1_latency_ms));
-
-        let mut meta_map = Map::new();
-        meta_map.insert("you/reflex".to_string(), Value::Object(reflex_meta));
-
-        let out_val = serde_json::to_value(&out).unwrap_or(Value::Null);
-        return ToolWireResponse {
-            is_error: false,
-            content: vec![serde_json::to_string(&out_val).unwrap_or_default()],
-            structured_content: Some(out_val),
-            meta: Some(meta_map),
-            prune_events: Vec::new(),
-        };
+    if let Some(e) = engine {
+        return serde_json::from_value(raw_args)
+            .map_err(anyhow::Error::from)
+            .and_then(|input| crate::adapter::d0::calibrate(e, input))
+            .unwrap_or_else(|err| {
+                ToolWireResponse::error(format!("Error: consolidated calibration: {err}"))
+            });
     }
-
-    if parsed.cases.is_empty() || parsed.cases.len() > 300 {
-        return ToolWireResponse::error(
-            "Error: Provide non-empty `rollouts`, `items`, or `cases` (1..300 items).",
-        );
-    }
-
-    let Some((encoded, s1_latency_ms)) =
-        encode_calibration_cases_with_s1(engine, parsed.target, &parsed.cases)
-    else {
-        return ToolWireResponse::error("Error: System 1 encoder unavailable for you-calibrate.");
-    };
-
-    let (_, fallback_tok) =
-        resolve_base_adapter_prior_with_artifact(artifact_cal, base_adapter_ref, &secret, &kid);
-    let fit = match fit_calibrated_adapter_from_cases_with_artifact(
-        artifact_cal,
-        parsed.target.as_str(),
-        &encoded,
-        base_adapter_ref,
-        parsed.policy_overrides.as_ref(),
-        60,
-        &secret,
-        &kid,
-    ) {
-        Ok(f) => f,
-        Err(e) => return ToolWireResponse::error(format!("Error: {e}")),
-    };
-
-    let byte_length = fit.adapter_token.as_ref().map(String::len);
-    let out = CalibrateOutput {
-        graduated: fit.graduated,
-        encoder_fingerprint: active_fp,
-        kid,
-        cv_report: fit.cv_report,
-        blind_spots_summary: fit.blind_spots_summary,
-        adapter_token: fit.adapter_token,
-        fallback_adapter_token: (!fit.graduated).then_some(fallback_tok).flatten(),
-        byte_length,
-    };
-
-    let mut reflex_meta = Map::new();
-    reflex_meta.insert("schema_version".to_string(), json!(schema_ver));
-    reflex_meta.insert("target".to_string(), json!(parsed.target.as_str()));
-    reflex_meta.insert("cases".to_string(), json!(parsed.cases.len()));
-    reflex_meta.insert("graduated".to_string(), json!(out.graduated));
-    reflex_meta.insert("s1_backend".to_string(), json!("rust-cpu"));
-    reflex_meta.insert("s1_latency_ms".to_string(), json!(s1_latency_ms));
-
-    let mut meta_map = Map::new();
-    meta_map.insert("you/reflex".to_string(), Value::Object(reflex_meta));
-
-    let out_val = serde_json::to_value(&out).unwrap_or(Value::Null);
-    ToolWireResponse {
-        is_error: false,
-        content: vec![serde_json::to_string(&out_val).unwrap_or_default()],
-        structured_content: Some(out_val),
-        meta: Some(meta_map),
-        prune_events: Vec::new(),
-    }
+    ToolWireResponse::error("Error: D0 model required for calibration".to_owned())
 }

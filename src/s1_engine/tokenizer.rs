@@ -176,6 +176,43 @@ impl Tokenizer {
         prefix_chars: usize,
         text: &str,
     ) -> (Vec<u32>, Vec<bool>) {
+        let (ids, mask, _) = self.encode_bounded(prefix_chars, text, self.max_len);
+        (ids, mask)
+    }
+
+    /// Per-call bound and character offsets for D0 header tokenization.
+    pub fn encode_with_limit(
+        &self,
+        prefix_chars: usize,
+        text: &str,
+        max_len: usize,
+    ) -> (Vec<u32>, Vec<bool>, Vec<usize>) {
+        assert!(
+            max_len >= 2,
+            "max_len {max_len} leaves no room for <bos> and <eos>"
+        );
+        self.encode_bounded(prefix_chars, text, max_len)
+    }
+
+    /// Token ids of one text piece on its own: no `<bos>`/`<eos>`, no limit, no merges across the
+    /// piece boundary. The consolidated state is assembled from pieces (header,
+    /// one per candidate) so a candidate's tokens never depend on its neighbours.
+    pub fn encode_piece(&self, text: &str) -> Vec<u32> {
+        let (ids, _, _) = self.encode_bounded(0, text, usize::MAX / 2);
+        ids[1..ids.len() - 1].to_vec()
+    }
+
+    pub fn bos_eos(&self) -> (u32, u32) {
+        (self.bos, self.eos)
+    }
+
+    /// Shared implementation: ids, content mask, and per-token character end offsets, cut to `max_len`.
+    fn encode_bounded(
+        &self,
+        prefix_chars: usize,
+        text: &str,
+        max_len: usize,
+    ) -> (Vec<u32>, Vec<bool>, Vec<usize>) {
         let mut ids = vec![self.bos];
         let mut ends = vec![0usize];
         let mut cur_char = 0usize;
@@ -206,21 +243,21 @@ impl Tokenizer {
                 }
                 None => break,
             }
-            if ids.len() >= self.max_len - 1 {
+            if ids.len() >= max_len - 1 {
                 break;
             }
         }
-        ids.truncate(self.max_len - 1);
-        ends.truncate(self.max_len - 1);
+        ids.truncate(max_len - 1);
+        ends.truncate(max_len - 1);
         ids.push(self.eos);
         ends.push(0);
         let total = ids.len();
         let mask = ends
-            .into_iter()
+            .iter()
             .enumerate()
-            .map(|(i, e)| i > 0 && i + 1 < total && e > prefix_chars)
+            .map(|(i, &e)| i > 0 && i + 1 < total && e > prefix_chars)
             .collect();
-        (ids, mask)
+        (ids, mask, ends)
     }
 
     /// The leftmost special token in `s`, the longest one there: (byte offset, length, id).

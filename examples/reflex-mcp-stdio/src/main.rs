@@ -36,29 +36,7 @@ async fn main() -> Result<()> {
         } else {
             ensure_weights_in_dir(explicit_dir.as_deref(), None).await
         };
-        match resolved_dir {
-            Ok(dir) => match S1Engine::load(&dir) {
-                Ok(eng) => {
-                    eprintln!(
-                        "[reflex-mcp] loaded reflex-search v0.4.7 CPU engine from {}",
-                        dir.display()
-                    );
-                    Some(Arc::new(eng))
-                }
-                Err(err) => {
-                    eprintln!(
-                        "[reflex-mcp] warning: failed to load S1Engine ({err:#}); using RRF fallback."
-                    );
-                    None
-                }
-            },
-            Err(err) => {
-                eprintln!(
-                    "[reflex-mcp] warning: failed to resolve v0.4.7 weights ({err:#}); using RRF fallback."
-                );
-                None
-            }
-        }
+        Some(Arc::new(S1Engine::load(&resolved_dir?)?))
     };
 
     let server = ReflexMcpServer::new(config, s1_engine);

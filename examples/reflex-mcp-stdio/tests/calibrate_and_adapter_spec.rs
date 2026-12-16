@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-fn cached_v046_artifact_dir() -> Option<PathBuf> {
+fn cached_d0_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -178,7 +178,19 @@ async fn enforces_header_only_adapter_transport_complete_descriptions_and_sep264
         ))
         .await
         .expect("resources/directory/read references");
-    assert_eq!(refs_dir.resources.len(), 2);
+    for name in [
+        "contract.md",
+        "trace-audit.md",
+        "adapter-presets.md",
+        "eval-and-grader-template.md",
+    ] {
+        assert!(
+            refs_dir
+                .resources
+                .iter()
+                .any(|r| r.uri == format!("skill://you-calibrate/references/{name}"))
+        );
+    }
 
     let skill_md_res = client
         .read_resource(ReadResourceRequestParams::new(
@@ -290,11 +302,11 @@ fn packs_all_three_int8_heads_under_4kb_and_preserves_probability_accuracy() {
 }
 
 #[tokio::test]
-async fn calibrates_from_rollout_traces_with_base_adapter_warm_start_and_structured_items() {
-    let Some(art_dir) = cached_v046_artifact_dir() else {
+async fn rejects_rollout_traces_with_base_adapter() {
+    let Some(art_dir) = cached_d0_artifact_dir() else {
         return;
     };
-    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.4.6"));
+    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
     let srv = ReflexMcpServer::new(
         ReflexConfig {
             ydc_api_key: "test-key".to_string(),
@@ -378,13 +390,6 @@ async fn calibrates_from_rollout_traces_with_base_adapter_warm_start_and_structu
         )
         .await
         .expect("call calibrate with rollouts");
-    assert_ne!(cal_res.is_error, Some(true));
-    let sc = cal_res.structured_content.expect("structured_content");
-    // Either graduated token (< 4 KB) or safe fallback_adapter_token from base_adapter must be valid rxa1.*
-    let effective_tok = sc["adapter_token"]
-        .as_str()
-        .or_else(|| sc["fallback_adapter_token"].as_str())
-        .expect("expected graduated or fallback rxa1 token");
-    assert!(effective_tok.starts_with("rxa1."));
-    assert!(effective_tok.len() < 4_096);
+    assert_eq!(cal_res.is_error, Some(true));
+    assert!(cal_res.structured_content.is_none());
 }
