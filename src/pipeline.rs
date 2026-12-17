@@ -1578,8 +1578,8 @@ pub fn extract_plan(
             continue;
         }
 
-        let u_key = dedupe_url_key(&url);
-        let can_use_lru = !ctx.zdr_bypass && req.extraction_source != Some(ExtractionSource::Fetch);
+        let source = req.extraction_source.unwrap_or(ExtractionSource::Blend);
+        let can_use_lru = !ctx.zdr_bypass && source != ExtractionSource::Fetch;
         if can_use_lru && let Some(cached) = page_cache.get(&url, &fmt_refs) {
             cache_hits += 1;
             let windowed_md = if !cached.full_md.is_empty() {
@@ -1634,30 +1634,9 @@ pub fn extract_plan(
             base_body.insert("parse_effort".to_string(), json!(pe.as_str()));
         }
 
-        let prefer_upstream_cache =
-            req.extraction_source.is_none() && prior_seen_extract_set.contains(&u_key);
-        let primary_src: Option<&str> =
-            req.extraction_source
-                .map(|s| s.as_str())
-                .or(if prefer_upstream_cache {
-                    Some("cache")
-                } else {
-                    None
-                });
-
-        let mut p_body = base_body.clone();
-        if let Some(s) = primary_src {
-            p_body.insert("extraction_source".to_string(), json!(s));
-        }
-        let blend_fallback_body = if prefer_upstream_cache {
+        base_body.insert("extraction_source".to_string(), json!(source));
+        let timeout_cache_fallback_body = if source != ExtractionSource::Cache {
             let mut b = base_body.clone();
-            b.insert("extraction_source".to_string(), json!("blend"));
-            Some(Value::Object(b))
-        } else {
-            None
-        };
-        let timeout_cache_fallback_body = if primary_src != Some("cache") {
-            let mut b = base_body;
             b.insert("extraction_source".to_string(), json!("cache"));
             Some(Value::Object(b))
         } else {
@@ -1670,10 +1649,10 @@ pub fn extract_plan(
             document_intent: req.document_intent,
             formats,
             can_use_lru,
-            prefer_upstream_cache,
-            primary_source: primary_src.map(ToString::to_string),
-            primary_body: Some(Value::Object(p_body)),
-            blend_fallback_body,
+            prefer_upstream_cache: false,
+            primary_source: Some(source.as_str().to_string()),
+            primary_body: Some(Value::Object(base_body)),
+            blend_fallback_body: None,
             timeout_cache_fallback_body,
             pre_resolved: None,
         });

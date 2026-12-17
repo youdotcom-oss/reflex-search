@@ -260,6 +260,55 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
 }
 
 #[test]
+fn extract_schema_advertises_an_optional_blend_default() {
+    let schema = reflex_search::tool_specs::canonical_extract_contract().input_schema;
+    let item = &schema["properties"]["requests"]["items"];
+    let source = &item["properties"]["extraction_source"];
+    assert_eq!(source["default"], "blend");
+    let guidance = source["description"].as_str().unwrap();
+    assert!(guidance.contains("Use \"fetch\" when"));
+    assert!(guidance.contains("stale"));
+    for choice in ["cache", "blend", "fetch"] {
+        assert!(source["enum"].as_array().unwrap().contains(&json!(choice)));
+    }
+    assert!(
+        !item["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("extraction_source"))
+    );
+}
+
+#[test]
+fn extract_defaults_to_blend_without_overriding_model_choices() {
+    let plan = extract_plan(
+        None,
+        &mut PublicPageLru::default(),
+        json!({"round":2,"seen_extract_urls":["example.com/repeat"],"requests":[
+            {"url":"https://example.com/first","document_intent":"Find the date"},
+            {"url":"https://example.com/repeat","document_intent":"Find the date"},
+            {"url":"https://example.com/c","document_intent":"Find the date","extraction_source":"cache"},
+            {"url":"https://example.com/b","document_intent":"Find the date","extraction_source":"blend"},
+            {"url":"https://example.com/f","document_intent":"Find the date","extraction_source":"fetch"}
+        ]}),
+        PlanContext::default(),
+    );
+    let ExtractPlanOutcome::Ready { state } = plan else {
+        panic!("expected ready plan");
+    };
+    let expected = ["blend", "blend", "cache", "blend", "fetch"];
+    assert_eq!(state.slots.len(), expected.len());
+    for (slot, source) in state.slots.iter().zip(expected) {
+        assert_eq!(
+            slot.primary_body.as_ref().unwrap()["extraction_source"],
+            source
+        );
+        assert!(slot.blend_fallback_body.is_none());
+        assert_eq!(slot.can_use_lru, source != "fetch");
+    }
+}
+
+#[test]
 fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
     let cache = std::sync::Mutex::new(PublicPageLru::default());
     let plan1 = extract_plan(
@@ -1346,7 +1395,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
                 } else if path == "/v1/extract" {
                     let src = body_val["extraction_source"].as_str().unwrap_or("blend");
                     let (payload, usage) = if src == "cache" {
-                        // Simulate 200-OK empty cache miss so runtime falls back to blend
+                        // Simulate an empty cache miss unless the caller opts into a live read.
                         (
                             json!({
                                 "url": body_val["url"],
@@ -1441,7 +1490,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
             .contains("x402")
     );
 
-    // 3. Internal VPC Gateway mode (`execute` router + keyless passthrough headers + atomic `max_branches` cap + single-counted extract cache-miss fallback + header-free `exchanges`)
+    // 3. Internal VPC Gateway mode (`execute` router + keyless passthrough headers + atomic `max_branches` cap + explicit extract source + header-free `exchanges`)
     let mut internal_headers = BTreeMap::new();
     internal_headers.insert("X-Tenant-Id".to_string(), "tenant-42".to_string());
     internal_headers.insert(
@@ -1531,8 +1580,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
     let raw_ex_json = serde_json::to_string(ex_list).unwrap();
     assert!(!raw_ex_json.contains("tenant-42"));
 
-    // Extract with `seen_extract_urls` triggers cache probe (200 empty) -> blend fallback (200 full),
-    // yet `extract_urls_used` is single-counted as 1!
+    // Explicit blend on a previously seen URL must not trigger a separate cache probe.
     let gw_extract = keyless_rt
         .execute(ExecuteRequest {
             tool: "you-extract".to_string(),
@@ -1541,7 +1589,8 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
                 "seen_extract_urls": ["snb.ch/en/publications/annual-report-2022"],
                 "requests": [{
                     "url": "https://www.snb.ch/en/publications/annual-report-2022",
-                    "document_intent": "Switzerland annual average CPI inflation 2022"
+                    "document_intent": "Switzerland annual average CPI inflation 2022",
+                    "extraction_source": "blend"
                 }]
             }),
             auth: Some(ExecuteAuth::Detailed {
@@ -1584,7 +1633,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
     );
     assert_eq!(gw_extract.telemetry.extract_calls, 1);
     assert_eq!(gw_extract.telemetry.extract_urls_used, 1);
-    assert_eq!(gw_extract.telemetry.exchanges.as_ref().unwrap().len(), 2);
+    assert_eq!(gw_extract.telemetry.exchanges.as_ref().unwrap().len(), 1);
     assert_eq!(gw_extract.telemetry.citations.len(), 1);
     assert_eq!(gw_extract.telemetry.citations[0].kind, "extract");
 

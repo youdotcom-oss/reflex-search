@@ -1228,7 +1228,7 @@ impl ReflexRuntime {
     }
 
     /// Executes `you-extract` end-to-end: SSRF validation, `PublicPageLru` lookup, cache-first
-    /// `/v1/extract` probe -> `blend` fallback -> timeout-cache fallback, BM25 windowing,
+    /// `/v1/extract` with per-URL source selection and timeout-cache fallback, BM25 windowing,
     /// `ScoreHead` relevance scoring, and single-counted telemetry.
     pub async fn extract(&self, req: ExtractRequest) -> ExecuteResponse {
         let defaults = self.snapshot_defaults();
@@ -1404,7 +1404,7 @@ impl ReflexRuntime {
                     attempt = second;
                 }
 
-                // Single-count per requested URL slot even when cache-probe fell back to `blend`.
+                // Single-count per requested URL slot, including retries.
                 if any_2xx {
                     ok_slots.fetch_add(1, Ordering::Relaxed);
                 }

@@ -49,7 +49,7 @@ impl SearchExtractionMode {
     }
 }
 
-/// Content source: "blend" (default), "cache", or "fetch".
+/// Content source for full-page retrieval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum ExtractionSource {
@@ -375,7 +375,10 @@ pub struct FanoutExtractRequestItem {
     /// Output formats: ["markdown"] (default), ["html"], or ["markdown", "html"].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub formats: Option<Vec<ExtractFormat>>,
-    /// Content source: "blend" (default), "cache", or "fetch".
+    /// "blend" (default) uses cached content and crawls on a miss. "cache" reads cached content only.
+    /// Use "fetch" when you need to verify the page's current state (e.g., price or availability)
+    /// or suspect the cached content is stale. It requests a fresh copy.
+    #[schemars(extend("default" = "blend"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extraction_source: Option<ExtractionSource>,
     /// Optional crawl timeout in seconds (2–100; default 25).
