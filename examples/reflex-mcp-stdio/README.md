@@ -3,11 +3,14 @@
 Thin, self-contained Rust Model Context Protocol (`stdio`) reference server built on [`reflex-search`](../../README.md) (`ReflexRuntime`) and [`modelcontextprotocol/rust-sdk` (`rmcp` `3.12`)](https://github.com/modelcontextprotocol/rust-sdk).
 
 Serves:
-- **`you-search`** — parallel web + licensed knowledge search powered by `reflex-search` (`Gate-1` preflight, `Gate-2` unified ranking, multilingual set-shape detection, and `next_step` routing)
-- **`you-extract`** — concurrent webpage & PDF extraction with SSRF protection, `128 MB` ZDR-safe LRU cache, coverage-complementary BM25 windowing, and `score_extract_relevance`
+- **`you-search`** — submit `intent` and `sub_queries` for ranked web evidence and licensed knowledge, including Pro people and company lists. Discover trusted overrides under `tools/list` → `_meta["com.you.com/search"]` and send them in `tools/call` metadata, never in model arguments.
+- **`you-extract`** — submit `requests` with a URL and `document_intent` per page or PDF. Use the returned passages and URLs for attribution. See the [request examples](../../README.md#search-then-read-only-if-needed).
 - **`you-calibrate`** — stateless `< 4 KB` `int8` `rxa1.*` System-1 adapter calibration
 - **`reflex://adapters/*`** — pre-calibrated model adapter catalog & signed tokens
-- **`skill://you-calibrate/*`** — SEP-2640 MCP Skills Extension (`io.modelcontextprotocol/skills`)
+- **`skill://you-web/SKILL.md`** — optional [research and citation guidance](../../skills/you-web/SKILL.md) for agents
+- **`skill://you-calibrate/*`** — optional [calibration skill](../../skills/you-calibrate/SKILL.md) and supporting files
+
+Both skills are discoverable through the SEP-2640 MCP Skills Extension (`io.modelcontextprotocol/skills`) and readable as resources. They are not injected into prompts. See the [integration guide](../../docs/integration-guide.md) for SDK and remote MCP migration.
 
 ---
 
@@ -38,7 +41,7 @@ Optional environment variables:
 - `REFLEX_ADAPTER_PRESET`: model slug (e.g., `"glm-5.4"`, `"qwen3.8-flash"`, `"identity"`)
 - `REFLEX_ADAPTER`: signed `rxa1.*` adapter token from `you-calibrate`
 - `REFLEX_ADAPTER_HMAC_SECRET`: private HMAC key for production multi-tenant deployments
-- `REFLEX_ZDR`: `"1"` to enforce strict Zero Data Retention (bypasses cross-call caches and knowledge fan-out)
+- `YDC_ZDR`: `"1"` to bypass shared page caching and knowledge fan-out. Configure service-side retention separately.
 - `S1_ARTIFACT_DIR`: custom path to a `youdotcom/reflex-search` checkpoint directory
 
 ---

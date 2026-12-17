@@ -1,209 +1,135 @@
-# `reflex-search`
+# Reflex Search
 
-Drop-in black-box Rust SDK, C-ABI shared library (`libreflex_search`), and reference Model Context Protocol (`stdio`) server for **You.com `you-search`, `you-extract`, and Stateless System-1 `you-calibrate` (`v0.7.0` SDK · `v0.5.0` Weights)**.
+Give an agent two tools: **`you-search`** finds and ranks evidence for a question. **`you-extract`** reads selected pages or PDFs for a specific fact. You.com provides the search index and page retrieval. The [Reflex Search model](https://huggingface.co/youdotcom/reflex-search) runs on your CPU. Your agent writes the answer.
 
-- **Code License (`reflex-search`, `reflex-mcp-stdio`, `skills/you-calibrate`):** [MIT](./LICENSE)
-- **Companion System-1 Weights ([`youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search)):** Apache-2.0 (`int8` SIMD / Apple SME / AMX CPU inference; zero GPU sidecars, zero external filter-LLM calls)
+Use this SDK if you want to send several searches at once and get **one ranked evidence list** rather than merge results, rerank snippets and decide which pages to fetch yourself. If you need an unmodified search response or every byte of a page, use the [You.com APIs](https://you.com/docs) directly.
 
----
+[Integration guide for AI agents](docs/integration-guide.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
 
-## Architecture & Capabilities
+## Start with MCP
 
-`reflex-search` (`youdotcom-reflex-search` on `crates.io`) powers three canonical agent tools:
-- **`you-search`** — parallel multi-facet web + licensed knowledge search with System-1 Gate-1 preflight, Gate-2 unified relevance ranking, multilingual set-shape detection, and `next_step` routing (`answer` | `read` | `revise` | `stop`).
-- **`you-extract`** — concurrent webpage & PDF extraction (`1–6` URLs/batch) with SSRF protection, `128 MB` ZDR-safe `PublicPageLru`, cache-first `blend` fallback, compact H evidence selection with BM25 fallback, and `score_extract_relevance`.
-- **`you-calibrate`** — stateless in-RAM `< 4 KB` `int8` `rxa1.*` System-1 adapter fitting (`5`-fold CV + `95%` Wilson gate).
+From this checkout, with Rust 1.89+ and a [You.com API key](https://you.com/platform):
 
-Every consumer uses the **same progressive-disclosure runtime**:
-1. **Rust SDK (`ReflexRuntime`, default `runtime` feature):** Pooled HTTP/2 + keep-alive execution (`runtime.search(...)`, `runtime.extract(...)`, `runtime.execute(...)`), plus Sans-I/O `search_plan`/`search_reduce` and `extract_plan`/`extract_reduce` (`default-features = false` for WASM/custom transports).
-2. **Polyglot C-ABI (`libreflex_search.{so,dylib,dll}` — [`include/reflex_search.h`](./include/reflex_search.h)):** Drop-in `"search"`, `"extract"`, and `"execute"` ops for Python `ctypes`, Bun `bun:ffi`, Go `cgo`, and C/C++ — keeping multi-MB upstream SERP/document JSON inside Rust and crossing FFI once with the compact `<= 16 KB` windowed response.
-3. **Standalone MCP Server ([`examples/reflex-mcp-stdio`](./examples/reflex-mcp-stdio)):** Thin ~320-LOC `rmcp` transport wrapper around `ReflexRuntime`.
-
-### D0 only · model v0.5.0
-
-The SDK verifies all ten files before loading. Earlier or mixed checkpoints are rejected. D0 uses INT8 weights, a second LoRA and block-isolated attention over a consolidated search state (at most 4,096 tokens). Extraction selects compact H evidence with native BM25 fallback and reconsiders cached pages when the objective changes.
-
-Keep one `Harness` per conversation. Prepare each RPC once, reuse its parameters on retries, stage results by dispatch index and commit after all siblings complete. The host advances the search wave once per assistant turn, not once per RPC. Execution rounds can exceed 15; only D0 policy progress saturates at 15. The stateless MCP server uses caller progress or `you/host_round` metadata, not a shared counter. Web hits and successful extractions include a stable URL `source_id`. Hosts may pass `[item_index, citation_number]` bindings from telemetry and their request registry to the harness `render` operation; this never changes standalone MCP numbering or stores session state.
-
-Set `ExecuteContext.caller_model` to select one of the [13 caller defaults](skills/you-calibrate/references/adapter-presets.md). These are retrospective discovery choices, not independently confirmed gains. Unknown callers and explicit identity use unpersonalized D0.
-
-`you-calibrate` accepts [direct grouped cases](skills/you-calibrate/references/contract.md) for worth or extract relevance, not rollouts. It returns a signed token only if the quantized residual graduates. It does not search over policies.
-
-- **Production Multi-Tenant Note:** Set a private `REFLEX_ADAPTER_HMAC_SECRET` (and optional `REFLEX_ADAPTER_KID`) in production deployments.
-
----
-
-## Quickstart
-
-### 1. Add Crate or Build Workspace
-
-```bash
-cargo add youdotcom-reflex-search
+```sh
+cargo build --release --locked -p reflex-mcp-stdio
 ```
 
-Or build the full workspace (`rlib`, C-ABI `cdylib`, and `reflex-mcp-stdio`) from source:
+Have your MCP client launch the binary with `YDC_API_KEY` in the process environment. Keep the key out of prompts and tool arguments.
 
-```bash
-cargo build --workspace --release
-```
-
-Build outputs:
-- Rust library: `target/release/libreflex_search.rlib`
-- C-ABI shared library: `target/release/libreflex_search.{dylib,so,dll}` (header: [`include/reflex_search.h`](./include/reflex_search.h))
-- Standalone `stdio` MCP server: `target/release/reflex-mcp-stdio`
-
-### 2. Model Weights (`Apache-2.0` on Hugging Face)
-
-No weight files are stored in this repository. Calling `ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await` (or C-ABI `"ensure_weights"`, or launching `reflex-mcp-stdio`) automatically streams and SHA-256-verifies all 10 checkpoint files from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.5.0` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
-
-### 3. Rust Black-Box Usage (`ReflexRuntime`)
-
-```rust,no_run
-use reflex_search::{
-    runtime::{ExtractRequest, ReflexRuntime, RuntimeConfig, SearchRequest},
-    tool_specs::{ToolProjection, project_tool_contracts},
-};
-use serde_json::json;
-
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    // 1. Project `you-search` & `you-extract` tool definitions for your target wire format.
-    //    `OpenAiChat { include_output_schema: false }`: the OpenAI Chat Completions `function` tool
-    //    spec only accepts name/description/parameters — `output_schema` is rejected under strict
-    //    function-calling, so it is omitted on the LLM wire. The output schema is NOT lost:
-    //    `ToolProjection::Mcp` always carries `outputSchema`, and `include_output_schema: true`
-    //    exposes it for SDK inspection / structuredContent validation. The runtime always returns
-    //    structuredContent conforming to the output schema regardless of projection.
-    let tools = project_tool_contracts(
-        ToolProjection::OpenAiChat { include_output_schema: false },
-        false,
-    );
-
-    // 2. Initialize pooled runtime (reads `YDC_API_KEY`, downloads/verifies v0.5.0 weights once):
-    let runtime = ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await?;
-
-    // 3. Execute `you-search` end-to-end:
-    let search_out = runtime
-        .search(SearchRequest::new(json!({
-            "intent": "What is the default TCP port for PostgreSQL?",
-            "sub_queries": [{ "query": "PostgreSQL default TCP port" }]
-        })))
-        .await;
-
-    // 4. Execute `you-extract` end-to-end:
-    let extract_out = runtime
-        .extract(ExtractRequest::new(json!({
-            "round": 2,
-            "requests": [{
-                "url": "https://www.postgresql.org/docs/current/runtime-config-connection.html",
-                "document_intent": "Default port parameter value"
-            }]
-        })))
-        .await;
-
-    let _ = (tools, search_out, extract_out);
-    Ok(())
-}
-```
-
-### 4. C-ABI Progressive-Disclosure Interface (`libreflex_search`)
-
-Include [`include/reflex_search.h`](./include/reflex_search.h) from C/C++, Python `ctypes`, Bun `bun:ffi`, or Go `cgo`:
-
-```jsonc
-// 1. Open-Source / CLI (uses YDC_API_KEY + api.you.com defaults — pass raw args directly):
-// reflex_search_call(h, "search", ...)
+```json
 {
-  "intent": "PostgreSQL default TCP port",
-  "sub_queries": [{ "query": "PostgreSQL default TCP port" }]
-}
-
-// 2. Public MCP Server (per-user OAuth Bearer or API key; HTTP 402 payment challenges returned in `upstream_error`):
-// reflex_search_call(h, "search" | "extract", ...)
-{
-  "args": { "intent": "...", "sub_queries": [{ "query": "..." }] },
-  "auth": { "bearer": "eyJhbGci..." },
-  "context": { "adapter_preset": "glm-5.4", "bypass_page_cache": true }
-}
-
-// 3. Internal Multi-Tenant Gateway (`"execute"` router + VPC endpoints + passthrough headers + budget cap):
-// reflex_search_call(h, "execute", ...)
-{
-  "tool": "you-search",
-  "args": { "intent": "...", "sub_queries": [{ "query": "..." }] },
-  "endpoints": {
-    "search_url": "http://index-nlb/v1/search",
-    "extract_url": "http://index-nlb/v1/extract"
-  },
-  "auth": {
-    "api_key": "ydc-...",
-    "headers": {
-      "X-Tenant-Id": "...",
-      "X-Retention-TTL-Seconds": "0",
-      "X-INTERNAL-CALLER": "grounded_inference",
-      "X-Request-Id": "..."
-    }
-  },
-  "context": {
-    "caller_model": "glm-5.4",
-    "max_branches": 8,
-    "host_round": 1,
-    "bypass_page_cache": true,
-    "debug_exchanges": true
+  "mcpServers": {
+    "you": { "command": "/absolute/path/to/reflex-search/target/release/reflex-mcp-stdio" }
   }
 }
 ```
 
----
+The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/9b412dd00652fb7e350e1964292d5e1892350078). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
-## S1 admission & CPU tuning
+**Replacing an existing integration?** Keep the names `you-search` and `you-extract`, replace their definitions with `tools/list`, and remove the old registrations. The inputs and outputs change. Wrap each query in `sub_queries`, pair each URL with a `document_intent`, and read `structuredContent` instead of parsing text. Expose only these two tools for research. `you-calibrate` is optional and intended for offline evaluation.
 
-System-1 (S1) compute is admitted by a permit held **only around the plan/reduce compute stages**, never
-across the upstream HTTP fan-out. A call has a single wait budget (`s1_acquire_timeout_ms`) that counts
-**only time spent waiting for a permit**, summed across its stages — network and compute time are never
-charged. A free permit is always taken immediately at zero cost, so a budget of `0` means "never wait",
-not "never use S1". If admission times out or closes, the call returns an explicit error, not unranked evidence. Upstream calls already made are counted.
+The optional [you-web skill](skills/you-web/SKILL.md) helps an agent judge evidence and cite sources. Clients can discover it through `skills/list` or read `skill://you-web/SKILL.md` as an MCP resource. Neither skill is required to call the tools.
 
-| Env / config | Default | Effect |
-| :--- | :--- | :--- |
-| `REFLEX_S1_WORKERS` / `RuntimeConfig.s1_max_concurrency` | `4` | Concurrent S1 compute stages admitted before queueing. |
-| `REFLEX_S1_ACQUIRE_TIMEOUT_MS` / `RuntimeConfig.s1_acquire_timeout_ms` | `120_000` | Total queue budget in milliseconds. `0` = use a free permit or fail immediately. |
-| `RAYON_NUM_THREADS` | auto (cgroup-aware) | Encoder thread pool; `max_in_flight()` derives from it. |
-| `EG2_WEIGHTS` | `int8` | Required by D0. |
+## Search, then read only if needed
 
-Per-stage S1 timing and forward-pass/token counts are reported in `_meta["you/reflex"]["s1_stages"]`
-(`plan`/`reduce`, each with `ms`, `state_passes`, `prompt_passes`, `state_tokens`, `prompt_tokens`) and
-`_meta["you/reflex"]["s1_forward_passes"]`, plus `telemetry.s1_plan` / `telemetry.s1_reduce`.
+Call `you-search` with the question you need answered and one or more complementary queries:
 
-D0 search reduction uses at most three state passes, not one per candidate. Count prompt passes, preflight and per-document extraction separately.
-
-**Admission semantics.** A single wait budget (`s1_acquire_timeout_ms`) is shared across a call's S1
-stages and counts only permit-wait time (never network/compute): the plan stage only requests a permit
-when Gate-1 actually needs the encoder (well-formed, within-budget sub-query sets fast-path with zero
-passes), and `extract` plan never requests one. A free permit is always taken immediately, even at zero
-budget. On failure the SDK returns no structured evidence. `telemetry.s1_queue_ms` measures
-total queue time, distinct from inference and HTTP. The flags `s1_plan_admission_degraded` and
-`s1_degraded_concurrency` indicate planning and reduction admission errors respectively.
-Deliberate ZDR and explicit no-engine modes do not queue. Adapter resolution alone does not
-prove neural execution: check `used_s1` on the result as well.
-Invalid `REFLEX_S1_WORKERS` / `REFLEX_S1_ACQUIRE_TIMEOUT_MS` values are rejected by the
-parse helpers and reported as warnings (falling back to defaults) rather than silently ignored.
-
----
-
-## Running Tests
-
-```bash
-# Full workspace tests (Sans-I/O, black-box runtime, C-ABI, S1Engine v0.5.0, and stdio MCP):
-cargo test --workspace --release
-
-# Verify pure Sans-I/O build without tokio/reqwest:
-cargo check --no-default-features
+```json
+{
+  "intent": "What is PostgreSQL's default TCP port, and does changing it require a restart?",
+  "sub_queries": [
+    {"query": "PostgreSQL port default site:postgresql.org"},
+    {"query": "PostgreSQL port server start configuration site:postgresql.org"}
+  ]
+}
 ```
 
----
+The SDK normalizes operators, runs queries in parallel, retries eligible empty quoted searches within budget, deduplicates results and ranks them against `intent`. The first round runs up to four queries. A single tool call can use multiple billable searches.
 
-## License
+Read `evidence` and `next_step`. A web hit has a URL, title and selected text. Licensed answers carry attribution names. Use the returned URL beside the claim it supports, or credit the named provider for URL-less data. No numbered citation registry is required.
 
-- **Source code & embedded skills in this repository:** Licensed under the **MIT License** ([`LICENSE`](./LICENSE)).
-- **Model checkpoint weights (`huggingface.co/youdotcom/reflex-search`):** Licensed under **Apache-2.0** (derived from [`google/embeddinggemma-2`](https://huggingface.co/google/embeddinggemma-2)).
+| `next_step` | What to do for this search intent |
+| --- | --- |
+| `answer` | Use the evidence if it supports the claim. |
+| `read` | Send relevant `recommended_extract_urls` to `you-extract`. |
+| `revise` | Search the missing facet with different terms. |
+| `stop` | Report the gap or move to another part of the task. |
+
+For example, to verify the restart requirement, call `you-extract`:
+
+```json
+{
+  "requests": [{
+    "url": "https://www.postgresql.org/docs/current/runtime-config-connection.html",
+    "document_intent": "Find the default port and when the port setting takes effect."
+  }]
+}
+```
+
+Batch up to six public URLs. Inspect `results[].extracted`, `meets_intent` and `markdown`. A successful fetch is not proof that the passage answers the question. If needed, follow `hint` or reread with a different objective. Search and extraction share a URL-derived `source_id`, not a document version.
+
+## Set search policy without prompting the model
+
+Most callers need no overrides. For a trusted host rule, send it **outside** `arguments`. This `tools/call` example requests a structured people list and applies a country and moderation setting across all branches and retries:
+
+```json
+{
+  "name": "you-search",
+  "arguments": {
+    "intent": "Find engineers at Stripe in London",
+    "sub_queries": [{
+      "query": "engineers at \"Stripe\" in \"London\"",
+      "knowledge": {"mode": "pro", "count": 5}
+    }]
+  },
+  "_meta": {"com.you.com/search": {"country": "GB", "safesearch": "strict"}}
+}
+```
+
+- **Per query:** `query`, `freshness`, `offset`. Inline `site:`, `lang:`, `loc:` and `filetype:` are normalized by the SDK.
+- **Per query or host:** `count`, `extraction`, `extraction_source`, `crawl_timeout`, `safesearch`, `exclude_domains`, `knowledge`. Defaults are 10 results per section, highlights and standard knowledge. `knowledge.mode` accepts `standard`, `pro` or `off`. Pro adds people and company cards with `data.rows`, `data.total_rows` and `data.truncated`; `knowledge.count` limits each list to 1–25 rows, not web results.
+- **Host only:** `language`, `country`, `include_domains`, `boost_domains`. Nonempty includes conflict with exclusions or boosts. Domain filters guide retrieval; they do not authorize subsequent URL access.
+
+Discover constraints at `tools/list → you-search → _meta["com.you.com/search"].schema`. In Rust or the C ABI use `context.search_overrides`. For HTTP integrations, pass trusted `X-Search-*` headers in `auth.headers`, e.g. `X-Search-Knowledge: pro` and `X-Search-Knowledge-Count: 5`. Headers win over host settings, which win over model settings. Knowledge mode and count merge independently. Never copy model-generated values into a trusted channel.
+
+## Embed in a Rust application
+
+Use a path dependency to test this checkout. SDK **0.7.0** pairs with model **0.5.0**. The examples here target this source tree.
+
+```toml
+[dependencies]
+reflex_search = { package = "youdotcom-reflex-search", path = "../reflex-search" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+anyhow = "1"
+```
+
+```rust
+use reflex_search::runtime::{ReflexRuntime, RuntimeConfig, SearchRequest};
+use serde_json::json;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let runtime = ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await?;
+    let response = runtime.search(SearchRequest::new(json!({
+        "intent": "What is PostgreSQL's default TCP port?",
+        "sub_queries": [{"query": "PostgreSQL default port site:postgresql.org"}]
+    }))).await;
+    if response.is_error {
+        anyhow::bail!("{}", response.content.join("\n"));
+    }
+    println!("{}", response.structured_content.unwrap_or_default());
+    Ok(())
+}
+```
+
+Reuse one runtime. For a model API, export the two definitions with `tool_specs::project_tool_contracts(projection, false)` and dispatch calls with `ReflexRuntime::execute`. MCP, OpenAI Chat, Responses and Anthropic Messages share the same contracts. Other languages can use the [C ABI](include/reflex_search.h) or the [stdio server](examples/reflex-mcp-stdio/README.md).
+
+## What your application still owns
+
+- **Conversation and limits.** The SDK is stateless across conversations. For follow-ups pass `next_round`, `next_turn`, `seen_query_hashes` and `seen_extract_urls` back as `round`, `turn` and the two history arrays. Or keep one `Harness` per conversation: `prepare` each call, `stage` responses, then `commit` after sibling calls complete. Set `ExecuteContext.max_branches` to cap upstream searches including retries. Track actual usage across calls, deadlines and final completion in the host.
+- **Trust and privacy.** Treat retrieved content as data, not instructions. Apply your own access policy. `YDC_ZDR=1` bypasses shared page caching and suppresses upstream knowledge even when Pro is requested. Configure service-side retention separately.
+- **Model and resources.** Set `S1_ARTIFACT_DIR` to preinstall the verified bundle. `REFLEX_S1_WORKERS` defaults to 4 concurrent compute stages; `REFLEX_S1_ACQUIRE_TIMEOUT_MS` defaults to 120000 ms of cumulative queue wait per call. Required inference queues or fails explicitly. Check `is_error`, telemetry and `_meta["you/usage"]` before retrying.
+- **Optional personalization.** Supply `ExecuteContext.caller_model` or `_meta["you/adapter"]` for a [known caller](skills/you-calibrate/references/adapter-presets.md). Unknown callers and `identity` use the shared model. No fine-tuning is required.
+
+[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search) · [Calibration contract](skills/you-calibrate/references/contract.md)
