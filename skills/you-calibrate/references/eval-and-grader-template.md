@@ -1,6 +1,6 @@
-# D0 evaluation and grading template
+# Reflex Search evaluation and grading template
 
-1. Record caller, harness revision, tool instructions, D0 fingerprint, budgets, sampling and cache settings. Assign entire task families to splits before grading. Keep the confirmation set untouched until selection is complete.
+1. Record caller, harness revision, tool instructions, Reflex Search fingerprint, budgets, sampling and cache settings. Assign entire task families to splits before grading. Keep the confirmation set untouched until selection is complete.
 2. Collect an authorized input snapshot at the decision point. Use the [exact payloads](contract.md), not a reconstructed list. Keep a local mapping from each snapshot to its task root and caller. Do not log credentials or adapter tokens.
 3. Ask a reviewer to judge the target directly. For `worth_reading`, would opening this specific web finalist be useful for the stated objective given that list? For `extract_relevance`, does the selected Markdown directly satisfy the document intent? Require an explicit yes or no; exclude unresolved cases. Keep reviewer identity and explanations out of the model inputs.
 4. Serialize each snapshot as `text`. Send one target per call. Use the same nonempty `group_id` for all decisions from the same root. Do not duplicate a snapshot across groups. Omit `weight` for unit weight.

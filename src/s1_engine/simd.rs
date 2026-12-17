@@ -469,7 +469,7 @@ pub fn bf16_mode() -> Bf16 {
 
 // ---------------------------------------------------------------- 8-bit weights
 
-/// D0 requires INT8 packing with one f32 scale per output column. The loader rejects other modes.
+/// Reflex Search requires INT8 packing with one f32 scale per output column. The loader rejects other modes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Weights {
     Bf16,

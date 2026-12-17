@@ -27,7 +27,7 @@ use crate::runtime::{
 };
 use crate::s1_engine::S1Engine;
 use crate::schemas::PerceivedDifficulty;
-use crate::skills::{read_skill_file, you_calibrate_skill_files};
+use crate::skills::{read_skill_file, skill_files};
 use crate::tool_specs::{ToolProjection, project_tool_contracts};
 use crate::weights::plan_artifact_downloads;
 use anyhow::{Context, Result, bail};
@@ -367,7 +367,7 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
                     read_skill_file(uri).with_context(|| format!("unknown skill URI '{uri}'"))?;
                 Ok(json!({ "uri": uri, "content": text }))
             } else {
-                Ok(serde_json::to_value(you_calibrate_skill_files())?)
+                Ok(serde_json::to_value(skill_files().collect::<Vec<_>>())?)
             }
         }
         "plan_weights" => {

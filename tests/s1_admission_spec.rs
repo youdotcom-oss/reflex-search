@@ -243,7 +243,7 @@ async fn budget_exceeded_returns_error_not_unranked_evidence() {
         .await;
     let elapsed = t0.elapsed();
     assert!(r.is_error, "saturation must not return unranked evidence");
-    assert!(r.content[0].contains("D0 admission timeout"));
+    assert!(r.content[0].contains("Reflex Search admission timeout"));
     assert_eq!(r.telemetry.searches_used, 2);
     assert_eq!(r.telemetry.answered_searches, 2);
     assert!(r.telemetry.s1_reduce.is_none());

@@ -1,7 +1,15 @@
-//! Sans-I/O embedded `you-calibrate` skill catalog (`skill://you-calibrate/SKILL.md` and references)
+//! Sans-I/O catalog of optional `you-web` and `you-calibrate` skills
 //! shared across `libreflex_search` FFI, non-MCP SDK integrations, and SEP-2640 MCP servers.
 
 use serde::{Deserialize, Serialize};
+
+pub const WEB_ROOT_URI: &str = "skill://you-web";
+pub const WEB_SKILL: SkillFileDescriptor = SkillFileDescriptor {
+    uri: "skill://you-web/SKILL.md",
+    name: "SKILL.md",
+    mime_type: "text/markdown",
+    content: include_str!("../skills/you-web/SKILL.md"),
+};
 
 pub const SKILL_MD_URI: &str = "skill://you-calibrate/SKILL.md";
 pub const SKILL_ROOT_URI: &str = "skill://you-calibrate";
@@ -107,14 +115,12 @@ pub fn you_calibrate_skill_files() -> Vec<SkillFileDescriptor> {
     ]
 }
 
+pub fn skill_files() -> impl Iterator<Item = SkillFileDescriptor> {
+    you_calibrate_skill_files().into_iter().chain([WEB_SKILL])
+}
+
 pub fn read_skill_file(uri: &str) -> Option<&'static str> {
-    match uri {
-        SKILL_MD_URI => Some(SKILL_MD_CONTENT),
-        TRACE_URI => Some(TRACE_CONTENT),
-        CONTRACT_URI => Some(CONTRACT_CONTENT),
-        AUDIT_URI => Some(AUDIT_CONTENT),
-        TEMPLATE_URI => Some(TEMPLATE_MD_CONTENT),
-        PRESETS_URI => Some(PRESETS_MD_CONTENT),
-        _ => None,
-    }
+    skill_files()
+        .find(|file| file.uri == uri)
+        .map(|file| file.content)
 }

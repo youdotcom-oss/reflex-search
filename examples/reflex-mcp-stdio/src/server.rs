@@ -11,13 +11,13 @@ use reflex_search::{
     },
     pipeline::ToolWireResponse,
     runtime::{
-        DEFAULT_S1_ACQUIRE_TIMEOUT_MS, DEFAULT_S1_MAX_CONCURRENCY, ExtractRequest, ReflexRuntime,
-        RuntimeConfig, SearchRequest,
+        DEFAULT_S1_ACQUIRE_TIMEOUT_MS, DEFAULT_S1_MAX_CONCURRENCY, ExecuteContext, ExecuteRequest,
+        ReflexRuntime, RuntimeConfig,
     },
     s1_engine::S1Engine,
+    search::SEARCH_META_KEY,
     tool_specs::{
-        YOU_CALIBRATE_TOOL_NAME, YOU_EXTRACT_DESCRIPTION, YOU_EXTRACT_TITLE, YOU_EXTRACT_TOOL_NAME,
-        YOU_SEARCH_DESCRIPTION, YOU_SEARCH_TITLE, YOU_SEARCH_TOOL_NAME,
+        ToolProjection, YOU_CALIBRATE_TOOL_NAME, YOU_EXTRACT_TOOL_NAME, YOU_SEARCH_TOOL_NAME,
         canonical_calibrate_contract, canonical_extract_contract, canonical_search_contract,
     },
 };
@@ -29,7 +29,7 @@ use rmcp::{
         ListSkillsResult, ListToolsResult, MetaObject, PaginatedRequestParams,
         ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
         ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ServerCapabilities,
-        ServerConfig, Tool, ToolAnnotations,
+        ServerConfig, Tool,
     },
     service::RequestContext,
 };
@@ -107,88 +107,19 @@ pub struct ReflexMcpServer {
     pub runtime: ReflexRuntime,
 }
 
-pub fn build_search_tool() -> Tool {
-    let contract = canonical_search_contract();
-    let input_map = contract
-        .input_schema
-        .as_object()
-        .expect("object input_schema")
-        .clone();
-    let output_map = contract
-        .output_schema
-        .as_object()
-        .expect("object output_schema")
-        .clone();
-    let mut tool = Tool::new(
-        YOU_SEARCH_TOOL_NAME,
-        YOU_SEARCH_DESCRIPTION,
-        Arc::new(input_map),
-    )
-    .with_title(YOU_SEARCH_TITLE)
-    .with_annotations(
-        ToolAnnotations::new()
-            .read_only(true)
-            .destructive(false)
-            .open_world(true),
-    );
-    tool.output_schema = Some(Arc::new(output_map));
-    tool
+fn build_search_tool() -> Tool {
+    serde_json::from_value(canonical_search_contract().project(ToolProjection::Mcp))
+        .expect("valid MCP tool")
 }
 
-pub fn build_extract_tool() -> Tool {
-    let contract = canonical_extract_contract();
-    let input_map = contract
-        .input_schema
-        .as_object()
-        .expect("object input_schema")
-        .clone();
-    let output_map = contract
-        .output_schema
-        .as_object()
-        .expect("object output_schema")
-        .clone();
-    let mut tool = Tool::new(
-        YOU_EXTRACT_TOOL_NAME,
-        YOU_EXTRACT_DESCRIPTION,
-        Arc::new(input_map),
-    )
-    .with_title(YOU_EXTRACT_TITLE)
-    .with_annotations(
-        ToolAnnotations::new()
-            .read_only(true)
-            .destructive(false)
-            .open_world(true),
-    );
-    tool.output_schema = Some(Arc::new(output_map));
-    tool
+fn build_extract_tool() -> Tool {
+    serde_json::from_value(canonical_extract_contract().project(ToolProjection::Mcp))
+        .expect("valid MCP tool")
 }
 
-pub fn build_calibrate_tool() -> Tool {
-    let contract = canonical_calibrate_contract();
-    let input_map = contract
-        .input_schema
-        .as_object()
-        .expect("object input_schema")
-        .clone();
-    let output_map = contract
-        .output_schema
-        .as_object()
-        .expect("object output_schema")
-        .clone();
-    let mut tool = Tool::new(
-        YOU_CALIBRATE_TOOL_NAME,
-        contract.description,
-        Arc::new(input_map),
-    )
-    .with_title(contract.title)
-    .with_annotations(
-        ToolAnnotations::new()
-            .read_only(contract.read_only_hint)
-            .destructive(contract.destructive_hint)
-            .open_world(contract.open_world_hint),
-    );
-    tool.output_schema = Some(Arc::new(output_map));
-    tool
+fn build_calibrate_tool() -> Tool {
+    serde_json::from_value(canonical_calibrate_contract().project(ToolProjection::Mcp))
+        .expect("valid MCP tool")
 }
 
 fn wire_to_call_result(w: ToolWireResponse) -> CallToolResult {
@@ -232,32 +163,6 @@ impl ReflexMcpServer {
             s1_engine,
             runtime,
         }
-    }
-
-    pub async fn handle_you_search(&self, raw_args: Value) -> CallToolResult {
-        wire_to_call_result(
-            self.runtime
-                .search(SearchRequest::new(raw_args))
-                .await
-                .into_wire(),
-        )
-    }
-
-    pub async fn handle_you_extract(&self, raw_args: Value) -> CallToolResult {
-        wire_to_call_result(
-            self.runtime
-                .extract(ExtractRequest::new(raw_args))
-                .await
-                .into_wire(),
-        )
-    }
-
-    pub async fn handle_reflex_search(&self, raw_args: Value) -> CallToolResult {
-        self.handle_you_search(raw_args).await
-    }
-
-    pub async fn handle_reflex_extract(&self, raw_args: Value) -> CallToolResult {
-        self.handle_you_extract(raw_args).await
     }
 
     pub async fn handle_you_calibrate(&self, raw_args: Value) -> CallToolResult {
@@ -390,44 +295,50 @@ impl ServerHandler for ReflexMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let mut raw_args = request
+        let raw_args = request
             .arguments
             .map(Value::Object)
             .unwrap_or_else(|| json!({}));
-        let req_meta_tok = request
-            .meta
-            .as_ref()
-            .and_then(|m| m.0.get("you/adapter"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
-        let ctx_meta_tok = context
-            .meta
-            .get("you/adapter")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
-        if let Some(meta_tok) = req_meta_tok.or(ctx_meta_tok)
-            && let Some(obj) = raw_args.as_object_mut()
+        let meta = |name: &str| {
+            request
+                .meta
+                .as_ref()
+                .and_then(|m| m.0.get(name))
+                .or_else(|| context.meta.get(name))
+        };
+        let mut ctx = ExecuteContext {
+            meta_adapter: meta("you/adapter")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned),
+            host_round: meta("you/host_round")
+                .and_then(Value::as_u64)
+                .and_then(|n| u8::try_from(n).ok())
+                .filter(|n| *n > 0),
+            ..Default::default()
+        };
+        if matches!(
+            request.name.as_ref(),
+            YOU_SEARCH_TOOL_NAME | "reflex-search"
+        ) && let Some(value) = meta(SEARCH_META_KEY)
         {
-            obj.insert("__meta_adapter".to_string(), json!(meta_tok));
-        }
-        let host_round_val = request
-            .meta
-            .as_ref()
-            .and_then(|m| m.0.get("you/host_round"))
-            .and_then(Value::as_u64)
-            .or_else(|| context.meta.get("you/host_round").and_then(Value::as_u64));
-        if let Some(hr) = host_round_val
-            && let Some(obj) = raw_args.as_object_mut()
-        {
-            obj.insert("__host_round".to_string(), json!(hr));
+            ctx.search_overrides = match serde_json::from_value(value.clone()) {
+                Ok(v) => v,
+                Err(err) => {
+                    return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
+                        ContentBlock::text(format!("Invalid {SEARCH_META_KEY} override: {err}")),
+                    ])));
+                }
+            };
         }
         match request.name.as_ref() {
-            YOU_SEARCH_TOOL_NAME | "reflex-search" => Ok(CallToolResponse::Complete(
-                self.handle_you_search(raw_args).await,
-            )),
-            YOU_EXTRACT_TOOL_NAME | "reflex-extract" => Ok(CallToolResponse::Complete(
-                self.handle_you_extract(raw_args).await,
-            )),
+            YOU_SEARCH_TOOL_NAME | "reflex-search" | YOU_EXTRACT_TOOL_NAME | "reflex-extract" => {
+                let mut req = ExecuteRequest::new(request.name.as_ref(), raw_args);
+                req.context = Some(ctx);
+                Ok(CallToolResponse::Complete(wire_to_call_result(
+                    self.runtime.execute(req).await.into_wire(),
+                )))
+            }
             YOU_CALIBRATE_TOOL_NAME => Ok(CallToolResponse::Complete(
                 self.handle_you_calibrate(raw_args).await,
             )),

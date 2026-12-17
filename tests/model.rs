@@ -6,7 +6,7 @@ use reflex_search::{
 use serde_json::json;
 #[test]
 fn rejects_a_mixed_bundle_at_load_time() {
-    let Some(path) = std::env::var_os("D0_TEST_DIR") else {
+    let Some(path) = std::env::var_os("S1_ARTIFACT_DIR") else {
         return;
     };
     let dir = std::env::temp_dir().join(format!("reflex-mixed-{}", std::process::id()));
@@ -28,8 +28,8 @@ fn rejects_a_mixed_bundle_at_load_time() {
 }
 
 #[test]
-fn d0_rejects_undocumented_fields_even_if_empty() {
-    let Some(path) = std::env::var_os("D0_TEST_DIR") else {
+fn model_rejects_undocumented_fields_even_if_empty() {
+    let Some(path) = std::env::var_os("S1_ARTIFACT_DIR") else {
         return;
     };
     let e = S1Engine::load(std::path::Path::new(&path)).unwrap();
@@ -47,7 +47,7 @@ fn d0_rejects_undocumented_fields_even_if_empty() {
 
 #[test]
 fn weak_late_search_can_revise_without_forced_synthesis() {
-    let Some(path) = std::env::var_os("D0_TEST_DIR") else {
+    let Some(path) = std::env::var_os("S1_ARTIFACT_DIR") else {
         return;
     };
     let engine = S1Engine::load(std::path::Path::new(&path)).unwrap();
@@ -70,8 +70,8 @@ fn weak_late_search_can_revise_without_forced_synthesis() {
     }
 }
 #[test]
-fn d0_routes_all_13_default_adapters_and_reduces_with_three_states() {
-    let Some(path) = std::env::var_os("D0_TEST_DIR") else {
+fn model_routes_all_13_default_adapters_and_reduces_with_three_states() {
+    let Some(path) = std::env::var_os("S1_ARTIFACT_DIR") else {
         return;
     };
     let dir = std::path::Path::new(&path);

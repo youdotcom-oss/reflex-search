@@ -19,9 +19,9 @@ use crate::schemas::{
     NextStepHint, PerceivedDifficulty, SearchExtractionMode, UnifiedEvidenceItem,
 };
 use crate::search::{
-    ZERO_RESULT_RETRY_GUIDANCE, compute_recommended_next_difficulty,
+    SearchOverrides, ZERO_RESULT_RETRY_GUIDANCE, compute_recommended_next_difficulty,
     compute_suggested_exclude_domains, dedupe_url_key, domain_of_url, hash_normalized_query_key,
-    prepare_fanout_sub_query, relax_quoted_constraints,
+    prepare_branch, relax_quoted_constraints,
 };
 use crate::ssrf::assert_public_http_url;
 use crate::usage::{build_you_usage_meta, merge_billed_usage};
@@ -76,6 +76,8 @@ impl ToolWireResponse {
 /// Request-scoped host context supplied to `search_plan` and `extract_plan`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlanContext {
+    #[serde(default)]
+    pub search_overrides: SearchOverrides,
     #[serde(default)]
     pub caller_model: Option<String>,
     #[serde(default)]
@@ -478,28 +480,14 @@ fn artifact_calibration_for<'a>(
         .or_else(|| engine.map(S1Engine::artifact_calibration))
 }
 
-pub fn search_plan_needs_s1(mut raw_args: Value, mut ctx: PlanContext) -> bool {
-    if ctx.meta_adapter.is_none()
-        && let Some(ma) = raw_args
-            .get("__meta_adapter")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-    {
-        ctx.meta_adapter = Some(ma.to_string());
-    }
-    if ctx.host_round.is_none()
-        && let Some(hr) = raw_args.get("__host_round").and_then(Value::as_u64)
-    {
-        ctx.host_round = u8::try_from(hr).ok().filter(|&r| r > 0);
-    }
-    if let Some(obj) = raw_args.as_object_mut() {
-        obj.remove("__meta_adapter");
-        obj.remove("__host_round");
-    }
+pub fn search_plan_needs_s1(mut raw_args: Value, ctx: PlanContext) -> bool {
     coerce_search_args(&mut raw_args);
-    let Ok(parsed) = serde_json::from_value::<FanoutSearchInput>(raw_args) else {
+    let Ok(mut parsed) = serde_json::from_value::<FanoutSearchInput>(raw_args) else {
         return false;
     };
+    if ctx.search_overrides.apply(&mut parsed).is_err() {
+        return false;
+    }
     if parsed.intent.trim().chars().count() < 3
         || parsed.sub_queries.is_empty()
         || parsed.sub_queries.len() > 12
@@ -518,98 +506,84 @@ pub fn search_plan_needs_s1(mut raw_args: Value, mut ctx: PlanContext) -> bool {
         &secret,
         &active_kid,
     );
-    let (round, _, _, ceiling) =
+    let (_, _, _, ceiling) =
         search_round_and_ceiling(&parsed, &ctx, resolved.adapter.as_ref(), resolved.explicit);
-    let round_level_exclude = parsed
-        .exclude_domains
-        .as_ref()
-        .filter(|d| !d.is_empty())
-        .cloned();
     let prior_hash_set: HashSet<String> = parsed
         .seen_query_hashes
         .unwrap_or_default()
         .into_iter()
         .take(128)
         .collect();
+    let valid_subs = select_branches(&parsed.sub_queries, &ctx, &prior_hash_set, &mut Vec::new());
+    !valid_subs.is_empty() && !crate::judge::gate1_fast_path(&parsed.intent, &valid_subs, ceiling)
+}
+fn branch_hash(prep: &crate::search::PreparedSubQuery, ctx: &PlanContext) -> String {
+    let mut body = prep.body.clone();
+    body["query"] = Value::String(prep.query.to_ascii_lowercase());
+    if ctx.zdr_bypass {
+        body.as_object_mut().unwrap().remove("knowledge");
+    }
+    hash_normalized_query_key(&body.to_string())
+}
+fn select_branches(
+    subs: &[FanoutSubQueryInput],
+    ctx: &PlanContext,
+    prior_hash_set: &HashSet<String>,
+    warnings: &mut Vec<String>,
+) -> Vec<FanoutSubQueryInput> {
+    let mut fresh_subs: Vec<FanoutSubQueryInput> = Vec::new();
+    let mut repeat_subs: Vec<FanoutSubQueryInput> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut valid_subs: Vec<FanoutSubQueryInput> = Vec::new();
-    let mut had_repeat = false;
-    for orig_sub in &parsed.sub_queries {
-        let has_inline_site = orig_sub.query.to_ascii_lowercase().contains("site:");
-        let mut merged_sub = orig_sub.clone();
-        if let Some(ref r_exc) = round_level_exclude
-            && !has_inline_site
-        {
-            let mut combined: Vec<String> = Vec::new();
-            for d in merged_sub
-                .exclude_domains
-                .iter()
-                .flatten()
-                .chain(r_exc.iter())
-            {
-                if !combined.contains(d) && combined.len() < 500 {
-                    combined.push(d.clone());
+
+    for merged_sub in subs.iter().cloned() {
+        match prepare_branch(&merged_sub, &ctx.search_overrides) {
+            Ok(prep) => {
+                let q_hash = branch_hash(&prep, ctx);
+                if seen_keys.insert(q_hash.clone()) {
+                    if prior_hash_set.contains(&q_hash) {
+                        repeat_subs.push(merged_sub);
+                    } else {
+                        fresh_subs.push(merged_sub);
+                    }
                 }
             }
-            merged_sub.exclude_domains = Some(combined);
-        }
-        if let Ok(prep) = prepare_fanout_sub_query(&merged_sub, round) {
-            let key = format!(
-                "{}|{}|{}|{}",
-                prep.query.to_ascii_lowercase(),
-                prep.include_domains.unwrap_or_default().join(","),
-                merged_sub.freshness.as_deref().unwrap_or(""),
-                merged_sub.offset.unwrap_or(0)
-            );
-            if seen_keys.insert(key.clone()) {
-                if prior_hash_set.contains(&hash_normalized_query_key(&key)) {
-                    had_repeat = true;
-                } else {
-                    valid_subs.push(merged_sub);
-                }
+            Err(err) => {
+                warnings.push(format!(
+                    "Rejected sub-query \"{}\": {err}",
+                    merged_sub.query
+                ));
             }
         }
     }
-    if valid_subs.is_empty() {
-        if had_repeat {
-            // Planner re-runs the first repeat once; approximate with the first sub-query.
-            if let Some(first) = parsed.sub_queries.first() {
-                valid_subs.push(first.clone());
-            } else {
-                return false;
-            }
-        } else {
-            return false;
+
+    if !fresh_subs.is_empty() && !repeat_subs.is_empty() {
+        for rep in &repeat_subs {
+            warnings.push(format!(
+                "Skipped cross-turn duplicate sub-query \"{}\"; issue a new facet or read prior evidence with you-extract.",
+                rep.query
+            ));
         }
+    } else if fresh_subs.is_empty()
+        && let Some(first_rep) = repeat_subs.into_iter().next()
+    {
+        warnings.push(format!(
+            "All proposed sub_queries matched prior seen_query_hashes; re-ran \"{}\" once.",
+            first_rep.query
+        ));
+        fresh_subs.push(first_rep);
     }
-    !crate::judge::gate1_fast_path(&parsed.intent, &valid_subs, ceiling)
+
+    fresh_subs
 }
 
 pub fn search_plan(
     engine: Option<&S1Engine>,
     mut raw_args: Value,
-    mut ctx: PlanContext,
+    ctx: PlanContext,
 ) -> SearchPlanOutcome {
-    if ctx.meta_adapter.is_none()
-        && let Some(ma) = raw_args
-            .get("__meta_adapter")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-    {
-        ctx.meta_adapter = Some(ma.to_string());
-    }
-    if ctx.host_round.is_none()
-        && let Some(hr) = raw_args.get("__host_round").and_then(Value::as_u64)
-    {
-        ctx.host_round = u8::try_from(hr).ok().filter(|&r| r > 0);
-    }
-    if let Some(obj) = raw_args.as_object_mut() {
-        obj.remove("__meta_adapter");
-        obj.remove("__host_round");
-    }
     coerce_search_args(&mut raw_args);
 
-    let parsed: FanoutSearchInput = match serde_json::from_value(raw_args) {
+    let mut parsed: FanoutSearchInput = match serde_json::from_value(raw_args) {
         Ok(v) => v,
         Err(e) => {
             return SearchPlanOutcome::Error {
@@ -617,6 +591,11 @@ pub fn search_plan(
             };
         }
     };
+    if let Err(msg) = ctx.search_overrides.apply(&mut parsed) {
+        return SearchPlanOutcome::Error {
+            response: ToolWireResponse::error(format!("Error: {msg}")),
+        };
+    }
 
     if parsed.intent.trim().chars().count() < 3 {
         return SearchPlanOutcome::Error {
@@ -658,11 +637,6 @@ pub fn search_plan(
     let turn = parsed.turn.unwrap_or(round).clamp(1, 50);
     let turns_remaining = parsed.turns_remaining.map(|tr| tr.min(50));
 
-    let round_level_exclude = parsed
-        .exclude_domains
-        .as_ref()
-        .filter(|d| !d.is_empty())
-        .cloned();
     let prior_query_hashes: Vec<String> = parsed
         .seen_query_hashes
         .unwrap_or_default()
@@ -678,90 +652,8 @@ pub fn search_plan(
         }
     }
 
-    let mut fresh_subs: Vec<(FanoutSubQueryInput, String)> = Vec::new();
-    let mut repeat_subs: Vec<(FanoutSubQueryInput, String)> = Vec::new();
     let mut warnings: Vec<String> = resolved_adapter.warning.into_iter().collect();
-    let mut seen_keys: HashSet<String> = HashSet::new();
-
-    for orig_sub in &parsed.sub_queries {
-        let has_inline_site = orig_sub.query.to_ascii_lowercase().contains("site:");
-        let mut merged_sub = orig_sub.clone();
-        if let Some(ref r_exc) = round_level_exclude
-            && !has_inline_site
-        {
-            let mut combined: Vec<String> = Vec::new();
-            for d in merged_sub
-                .exclude_domains
-                .iter()
-                .flatten()
-                .chain(r_exc.iter())
-            {
-                if !combined.contains(d) && combined.len() < 500 {
-                    combined.push(d.clone());
-                }
-            }
-            merged_sub.exclude_domains = Some(combined);
-        }
-
-        if round == 1
-            && let Some(ext) = merged_sub.extraction
-            && ext != SearchExtractionMode::Highlights
-        {
-            warnings.push(format!(
-                "Round 1 pinned sub-query \"{}\" to extraction:\"highlights\" (pass round >= 2 for Hybrid extraction).",
-                merged_sub.query
-            ));
-        }
-
-        match prepare_fanout_sub_query(&merged_sub, round) {
-            Ok(prep) => {
-                let key = format!(
-                    "{}|{}|{}|{}",
-                    prep.query.to_ascii_lowercase(),
-                    prep.include_domains.unwrap_or_default().join(","),
-                    merged_sub.freshness.as_deref().unwrap_or(""),
-                    merged_sub.offset.unwrap_or(0)
-                );
-                if seen_keys.insert(key.clone()) {
-                    let q_hash = hash_normalized_query_key(&key);
-                    if prior_hash_set.contains(&q_hash) {
-                        repeat_subs.push((merged_sub, q_hash));
-                    } else {
-                        fresh_subs.push((merged_sub, q_hash));
-                    }
-                }
-            }
-            Err(err) => {
-                warnings.push(format!(
-                    "Rejected sub-query \"{}\": {err}",
-                    merged_sub.query
-                ));
-            }
-        }
-    }
-
-    if !fresh_subs.is_empty() && !repeat_subs.is_empty() {
-        for (rep, _) in &repeat_subs {
-            warnings.push(format!(
-                "Skipped cross-turn duplicate sub-query \"{}\"; issue a new facet or read prior evidence with you-extract.",
-                rep.query
-            ));
-        }
-    } else if fresh_subs.is_empty()
-        && let Some((first_rep, first_h)) = repeat_subs.into_iter().next()
-    {
-        warnings.push(format!(
-            "All proposed sub_queries matched prior seen_query_hashes; re-ran \"{}\" once.",
-            first_rep.query
-        ));
-        fresh_subs.push((first_rep, first_h));
-    }
-
-    let hash_by_query: HashMap<String, String> = fresh_subs
-        .iter()
-        .map(|(s, h)| (s.query.clone(), h.clone()))
-        .collect();
-    let valid_subs: Vec<FanoutSubQueryInput> = fresh_subs.into_iter().map(|(s, _)| s).collect();
+    let valid_subs = select_branches(&parsed.sub_queries, &ctx, &prior_hash_set, &mut warnings);
 
     if valid_subs.is_empty() {
         let msg = if warnings.is_empty() {
@@ -812,20 +704,10 @@ pub fn search_plan(
     }
     let mut branches = Vec::with_capacity(accepted_subs.len());
     for (branch_idx, sub) in accepted_subs.into_iter().enumerate() {
-        let Ok(prep) = prepare_fanout_sub_query(&sub, round) else {
+        let Ok(prep) = prepare_branch(&sub, &ctx.search_overrides) else {
             continue;
         };
-        let q_key = format!(
-            "{}|{}|{}|{}",
-            prep.query.to_ascii_lowercase(),
-            prep.include_domains.clone().unwrap_or_default().join(","),
-            sub.freshness.as_deref().unwrap_or(""),
-            sub.offset.unwrap_or(0)
-        );
-        let q_hash = hash_by_query
-            .get(&sub.query)
-            .cloned()
-            .unwrap_or_else(|| hash_normalized_query_key(&q_key));
+        let q_hash = branch_hash(&prep, &ctx);
         let primary_body = strip_knowledge_if_zdr(prep.body, ctx.zdr_bypass);
 
         let mut relaxed_query = None;
@@ -835,7 +717,7 @@ pub fn search_plan(
             if !rq.is_empty() && rq != sub.query {
                 let mut retry_sub = sub.clone();
                 retry_sub.query = rq;
-                if let Ok(retry_prep) = prepare_fanout_sub_query(&retry_sub, round) {
+                if let Ok(retry_prep) = prepare_branch(&retry_sub, &ctx.search_overrides) {
                     relaxed_query = Some(retry_prep.query);
                     relaxed_fallback_body =
                         Some(strip_knowledge_if_zdr(retry_prep.body, ctx.zdr_bypass));
@@ -1120,8 +1002,14 @@ pub fn search_reduce(
                     continue;
                 }
                 let as_of = k["as_of"].as_str().map(ToString::to_string);
+                // Distinct people/company lists often share the same title and no description.
+                let list_key = k
+                    .get("data")
+                    .map(|v| hash_normalized_query_key(&v.to_string()))
+                    .unwrap_or_default();
                 let k_key = format!(
-                    "{}|{}|{}",
+                    "{}|{}|{}|{}|{list_key}",
+                    k["type"].as_str().unwrap_or(""),
                     title.to_ascii_lowercase(),
                     truncate_chars(desc, 140).to_ascii_lowercase(),
                     as_of.as_deref().unwrap_or("")
@@ -1147,6 +1035,9 @@ pub fn search_reduce(
                         CandidateKnowledgeHit {
                             query: b.query.clone(),
                             knowledge_type: k["type"].as_str().map(ToString::to_string),
+                            data: k
+                                .get("data")
+                                .and_then(|d| serde_json::from_value(d.clone()).ok()),
                             title: title.to_string(),
                             description: desc.to_string(),
                             attribution: attr,
@@ -1238,6 +1129,7 @@ pub fn search_reduce(
             let rel = ((0.75 / (1.0 + i as f64 * 0.1)) * 1000.0).round() / 1000.0;
             evidence.push(UnifiedEvidenceItem::Knowledge {
                 knowledge_type: k.knowledge_type.clone(),
+                data: k.data.clone(),
                 title: k.title.clone(),
                 description: truncate_chars(&k.description, 460),
                 attribution: k.attribution.clone(),
@@ -1294,7 +1186,7 @@ pub fn search_reduce(
         } else {
             next_step = NextStepHint::Answer;
             recommended_extract_urls.truncate(1);
-            next_step_reason = "Focused intent with returned highlights/knowledge — answer using the host citation format or source URLs/attribution.".to_string();
+            next_step_reason = "Focused intent with returned highlights/knowledge — answer using the returned URLs or attribution names.".to_string();
         }
     }
 
@@ -1369,12 +1261,10 @@ pub fn search_reduce(
         zero_result_guidance: zero_guidance.clone(),
     };
 
-    let has_full_page = round >= 2
-        && accepted_subs
-            .iter()
-            .any(|s| s.extraction == Some(SearchExtractionMode::FullPage));
-    let all_none = round >= 2
-        && !accepted_subs.is_empty()
+    let has_full_page = accepted_subs
+        .iter()
+        .any(|s| s.extraction == Some(SearchExtractionMode::FullPage));
+    let all_none = !accepted_subs.is_empty()
         && accepted_subs
             .iter()
             .all(|s| s.extraction == Some(SearchExtractionMode::None));
@@ -1385,13 +1275,11 @@ pub fn search_reduce(
     } else {
         "highlights"
     };
-    let explicit_sources: HashSet<ExtractionSource> = if round >= 2 {
+    let explicit_sources: HashSet<ExtractionSource> = {
         accepted_subs
             .iter()
             .filter_map(|s| s.extraction_source)
             .collect()
-    } else {
-        HashSet::new()
     };
     let eff_source = if has_full_page && explicit_sources.len() == 1 {
         explicit_sources.iter().next().map(|s| s.as_str())
@@ -1578,20 +1466,8 @@ pub fn extract_plan(
     engine: Option<&S1Engine>,
     page_cache: &mut PublicPageLru,
     mut raw_args: Value,
-    mut ctx: PlanContext,
+    ctx: PlanContext,
 ) -> ExtractPlanOutcome {
-    if ctx.meta_adapter.is_none()
-        && let Some(ma) = raw_args
-            .get("__meta_adapter")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-    {
-        ctx.meta_adapter = Some(ma.to_string());
-    }
-    if let Some(obj) = raw_args.as_object_mut() {
-        obj.remove("__meta_adapter");
-        obj.remove("__host_round");
-    }
     coerce_extract_args(&mut raw_args);
 
     let parsed: FanoutExtractInput = match serde_json::from_value(raw_args) {
@@ -1870,7 +1746,7 @@ fn select_window(
     max: usize,
 ) -> String {
     if let (Some(e), Some(idx)) = (engine, index) {
-        let cost = |s: &str| e.d0_encode_piece(s).len();
+        let cost = |s: &str| e.encode_piece(s).len();
         return idx
             .select(text, goal, &baseline, max, cost(&baseline), cost)
             .text;
@@ -2228,10 +2104,7 @@ fn extract_reduce_impl(
 }
 
 /// Stateless `you-calibrate` execution over `S1Engine`.
-pub fn calibrate(engine: Option<&S1Engine>, mut raw_args: Value) -> ToolWireResponse {
-    if let Some(obj) = raw_args.as_object_mut() {
-        obj.remove("__meta_adapter");
-    }
+pub fn calibrate(engine: Option<&S1Engine>, raw_args: Value) -> ToolWireResponse {
     let payload_len = serde_json::to_vec(&raw_args).map_or(0, |b| b.len());
     if payload_len > 16 * 1024 * 1024 {
         return ToolWireResponse::error(format!(
@@ -2241,10 +2114,10 @@ pub fn calibrate(engine: Option<&S1Engine>, mut raw_args: Value) -> ToolWireResp
     if let Some(e) = engine {
         return serde_json::from_value(raw_args)
             .map_err(anyhow::Error::from)
-            .and_then(|input| crate::adapter::d0::calibrate(e, input))
+            .and_then(|input| crate::adapter::calibration::calibrate(e, input))
             .unwrap_or_else(|err| {
                 ToolWireResponse::error(format!("Error: consolidated calibration: {err}"))
             });
     }
-    ToolWireResponse::error("Error: D0 model required for calibration".to_owned())
+    ToolWireResponse::error("Error: Reflex Search model required for calibration".to_owned())
 }

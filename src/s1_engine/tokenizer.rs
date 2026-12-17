@@ -180,7 +180,7 @@ impl Tokenizer {
         (ids, mask)
     }
 
-    /// Per-call bound and character offsets for D0 header tokenization.
+    /// Per-call bound and character offsets for Reflex Search header tokenization.
     pub fn encode_with_limit(
         &self,
         prefix_chars: usize,

@@ -23,7 +23,7 @@
  *   - "list_adapters"   — list built-in model adapter resource descriptors
  *   - "read_adapter"    — read & sign a `reflex://adapters/*` resource
  *   - "resolve_adapter" — verify/resolve an inbound `X-YDC-Adapter` token or model slug
- *   - "read_skill"      — read embedded `skill://you-calibrate/*` documentation
+ *   - "read_skill"      — list embedded files with {} or read a URI under skill://you-web/ or skill://you-calibrate/
  *   - "plan_weights"    — sans-I/O download plan & SHA-256 manifest for `youdotcom/reflex-search`
  *   - "last_error"      — retrieve the most recent error message on this process
  */

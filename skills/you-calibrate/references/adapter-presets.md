@@ -1,6 +1,6 @@
-# D0 caller defaults
+# Reflex Search caller defaults
 
-Pass the actual consuming model as `ExecuteContext.caller_model` in the Rust SDK. On stdio, the host can supply its model slug in `_meta["you/adapter"]`. Do not put a model name or a signed token in tool arguments. The same preset applies to search and extraction. Use `identity` explicitly for a paired control; this keeps the D0 ranker, compact extraction and host progress handling.
+Pass the actual consuming model as `ExecuteContext.caller_model` in the Rust SDK. On stdio, the host can supply its model slug in `_meta["you/adapter"]`. Do not put a model name or a signed token in tool arguments. The same preset applies to search and extraction. Use `identity` explicitly for a paired control; this keeps the Reflex Search ranker, compact extraction and host progress handling.
 
 | Correction selected | Caller slugs |
 |---|---|

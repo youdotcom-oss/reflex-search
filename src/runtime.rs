@@ -235,6 +235,8 @@ pub struct ExecuteEndpoints {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExecuteContext {
+    /// Trusted settings for every branch, separate from model arguments.
+    pub search_overrides: crate::search::SearchOverrides,
     /// Active System-2 model slug (e.g. `"glm-5.4"`, `"qwen3.8-flash"`, or `"youdotcom/qwen3.8-flash"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller_model: Option<String>,
@@ -341,7 +343,6 @@ impl ExecuteRequest {
 /// Normalized citation record extracted from `you-search` or `you-extract` results.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CitationItem {
-    pub item_index: usize,
     /// `"web"`, `"knowledge"`, or `"extract"`.
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -738,21 +739,21 @@ impl ReflexRuntime {
         // Always take a free permit first, regardless of remaining budget (zero cost).
         match self.s1_semaphore.clone().try_acquire_owned() {
             Ok(permit) => return Ok(Some(permit)),
-            Err(TryAcquireError::Closed) => return Err("D0 admission closed"),
+            Err(TryAcquireError::Closed) => return Err("Reflex Search admission closed"),
             Err(TryAcquireError::NoPermits) => {}
         }
         // No free permit: wait up to the remaining budget, charging only time actually waited.
         let remaining = Duration::from_millis(self.s1_acquire_timeout_ms).saturating_sub(*queued);
         if remaining.is_zero() {
-            return Err("D0 admission timeout");
+            return Err("Reflex Search admission timeout");
         }
         let t0 = Instant::now();
         let res = tokio::time::timeout(remaining, self.s1_semaphore.clone().acquire_owned()).await;
         *queued += t0.elapsed();
         match res {
             Ok(Ok(permit)) => Ok(Some(permit)),
-            Ok(Err(_)) => Err("D0 admission closed"),
-            Err(_) => Err("D0 admission timeout"),
+            Ok(Err(_)) => Err("Reflex Search admission closed"),
+            Err(_) => Err("Reflex Search admission timeout"),
         }
     }
 
@@ -769,6 +770,7 @@ impl ReflexRuntime {
         let bypass_page_cache = effective_zdr || ctx.is_some_and(|c| c.bypass_page_cache);
         let debug_exchanges = ctx.is_some_and(|c| c.debug_exchanges);
         let plan_ctx = PlanContext {
+            search_overrides: ctx.map(|c| c.search_overrides.clone()).unwrap_or_default(),
             caller_model: ctx.and_then(|c| c.caller_model.clone()),
             adapter_token: ctx
                 .and_then(|c| c.adapter_token.clone())
@@ -829,7 +831,10 @@ impl ReflexRuntime {
                 for (hk, hv) in headers {
                     let hk_trim = hk.trim();
                     let hv_trim = hv.trim();
-                    if hk_trim.is_empty() || hv_trim.is_empty() {
+                    if hk_trim.is_empty()
+                        || hv_trim.is_empty()
+                        || hk_trim.to_ascii_lowercase().starts_with("x-search-")
+                    {
                         continue;
                     }
                     if let (Ok(name), Ok(val)) = (
@@ -905,8 +910,13 @@ impl ReflexRuntime {
             .unwrap_or(defaults.timeout_ms)
             .max(1_000);
 
-        let (plan_ctx, effective_zdr, _bypass_cache, debug_exchanges) =
+        let (mut plan_ctx, effective_zdr, _bypass_cache, debug_exchanges) =
             self.resolve_plan_context(&defaults, req.context.as_ref());
+        if let Some(ExecuteAuth::Detailed { headers, .. }) = &req.auth
+            && let Err(msg) = plan_ctx.search_overrides.apply_headers(headers)
+        {
+            return ExecuteResponse::simple_error(format!("Error: {msg}"), None);
+        }
         let max_branches_cap = plan_ctx.max_branches;
 
         // One shared wait budget per call (only permit-wait time is charged, summed across stages);
@@ -1985,7 +1995,7 @@ fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(ev.len());
-    for (item_index, item) in ev.iter().enumerate() {
+    for item in ev {
         match item.get("kind").and_then(Value::as_str) {
             Some("web_highlight") => {
                 let Some(url) = item
@@ -1996,7 +2006,6 @@ fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {
                     continue;
                 };
                 out.push(CitationItem {
-                    item_index,
                     kind: "web".to_string(),
                     url: Some(url.to_string()),
                     title: item
@@ -2043,7 +2052,6 @@ fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {
                     })
                     .unwrap_or_default();
                 out.push(CitationItem {
-                    item_index,
                     kind: "knowledge".to_string(),
                     url: None,
                     title,
@@ -2071,7 +2079,7 @@ fn extract_doc_citations(structured: &Value) -> Vec<CitationItem> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (item_index, doc) in docs.iter().enumerate() {
+    for doc in docs {
         if !doc
             .get("extracted")
             .and_then(Value::as_bool)
@@ -2098,7 +2106,6 @@ fn extract_doc_citations(structured: &Value) -> Vec<CitationItem> {
             None
         };
         out.push(CitationItem {
-            item_index,
             kind: "extract".to_string(),
             url: Some(url.to_string()),
             title: doc

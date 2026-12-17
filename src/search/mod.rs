@@ -1,4 +1,6 @@
-//! Search operator normalization, Round 1 vs. Round 2+ parameter gating, and domain exclusion helpers.
+//! Search operator normalization, host controls, and domain helpers.
+mod controls;
+pub use controls::{SEARCH_META_KEY, SearchOverrides};
 
 use crate::schemas::{
     FanoutSubQueryInput, KnowledgeMode, PerceivedDifficulty, SearchExtractionMode,
@@ -13,14 +15,14 @@ use url::Url;
 
 pub const ZERO_RESULT_RETRY_GUIDANCE: &str = r#"Issue a new query — don't repeat this one. Ranked by what measurably rescues empty searches: first drop exact-phrase ("quoted") constraints, then widen with more common terms or a different facet — but keep domain filters (site:) unless the domain itself was wrong. If a prior search returned related sources, read one with you-extract before re-searching. After one retry, answer from what you have and mark the gap."#;
 
-const SUPPORTED_LANGUAGES: &[&str] = &[
+pub(crate) const SUPPORTED_LANGUAGES: &[&str] = &[
     "AR", "EU", "BN", "BG", "CA", "ZH-HANS", "ZH-HANT", "HR", "CS", "DA", "NL", "EN", "EN-GB",
     "ET", "FI", "FR", "GL", "DE", "EL", "GU", "HE", "HI", "HU", "IS", "IT", "JA", "KN", "KO", "LV",
     "LT", "MS", "ML", "MR", "NB", "PL", "PT-BR", "PT-PT", "PA", "RO", "RU", "SR", "SK", "SL", "ES",
     "SV", "TA", "TE", "TH", "TR", "UK", "VI",
 ];
 
-const SUPPORTED_COUNTRIES: &[&str] = &[
+pub(crate) const SUPPORTED_COUNTRIES: &[&str] = &[
     "AR", "AU", "AT", "BE", "BR", "CA", "CL", "DK", "FI", "FR", "DE", "HK", "IN", "ID", "IT", "JP",
     "KR", "MY", "MX", "NL", "NZ", "NO", "CN", "PL", "PT", "PH", "RU", "SA", "ZA", "ES", "SE", "CH",
     "TW", "TR", "GB", "US",
@@ -139,7 +141,7 @@ struct NormalizedQuery {
     include_domains: Option<Vec<String>>,
 }
 
-fn normalize_query_operators(query: &str, has_explicit_exclude: bool) -> NormalizedQuery {
+fn normalize_query_operators(query: &str) -> NormalizedQuery {
     let mut domains: Vec<String> = Vec::new();
     let mut output_tokens: Vec<String> = Vec::new();
     let mut language: Option<String> = None;
@@ -151,10 +153,6 @@ fn normalize_query_operators(query: &str, has_explicit_exclude: bool) -> Normali
             continue;
         }
         if token.len() > 5 && token.as_bytes()[..5].eq_ignore_ascii_case(b"site:") {
-            if has_explicit_exclude {
-                output_tokens.push(token);
-                continue;
-            }
             let raw_site = &token[5..];
             if raw_site.starts_with("*.") {
                 continue;
@@ -171,9 +169,7 @@ fn normalize_query_operators(query: &str, has_explicit_exclude: bool) -> Normali
             && let Some(host) = parse_domain_filter_host(&token)
             && (token.contains("://") || host.contains('.'))
         {
-            if has_explicit_exclude {
-                output_tokens.push(token);
-            } else if !domains.iter().any(|d| d.eq_ignore_ascii_case(&host)) {
+            if !domains.iter().any(|d| d.eq_ignore_ascii_case(&host)) {
                 domains.push(host);
             }
             continue;
@@ -220,9 +216,20 @@ fn normalize_query_operators(query: &str, has_explicit_exclude: bool) -> Normali
 /// Validates and builds the outgoing Search API body for a single sub-query.
 pub fn prepare_fanout_sub_query(
     sub: &FanoutSubQueryInput,
-    round: u8,
+    _round: u8,
 ) -> Result<PreparedSubQuery, String> {
-    let round = round.max(1);
+    prepare_branch(sub, &SearchOverrides::default())
+}
+pub(crate) fn prepare_branch(
+    sub: &FanoutSubQueryInput,
+    host: &SearchOverrides,
+) -> Result<PreparedSubQuery, String> {
+    let effective_extraction = sub.extraction.unwrap_or(SearchExtractionMode::Highlights);
+    let limit = if effective_extraction == SearchExtractionMode::Highlights {
+        50
+    } else {
+        100
+    };
     if sub.query.trim().is_empty() {
         return Err("Query is required".to_string());
     }
@@ -232,42 +239,27 @@ pub fn prepare_fanout_sub_query(
         return Err("offset must be between 0 and 9".to_string());
     }
     if let Some(cnt) = sub.count
-        && !(1..=50).contains(&cnt)
+        && !(1..=limit).contains(&cnt)
     {
-        return Err("count must be between 1 and 50".to_string());
+        return Err(format!("count must be between 1 and {limit}"));
     }
     if let Some(ct) = sub.crawl_timeout
         && !(1..=60).contains(&ct)
     {
         return Err("crawl_timeout must be between 1 and 60".to_string());
     }
-    if let Some(kc) = sub.knowledge_count
+    if let Some(kc) = sub.knowledge.and_then(|k| k.count)
         && !(1..=25).contains(&kc)
     {
-        return Err("knowledge_count must be between 1 and 25".to_string());
+        return Err("knowledge.count must be between 1 and 25".to_string());
     }
 
-    let effective_extraction = if round >= 2 {
-        sub.extraction.unwrap_or(SearchExtractionMode::Highlights)
-    } else {
-        SearchExtractionMode::Highlights
-    };
-    let effective_extraction_source = if round >= 2 {
-        sub.extraction_source
-    } else {
-        None
-    };
-    let effective_knowledge = if round >= 2 {
-        sub.knowledge.unwrap_or(KnowledgeMode::Standard)
-    } else {
-        KnowledgeMode::Standard
-    };
-    let raw_count = sub.count.unwrap_or(10);
-    let effective_count = if round >= 2 {
-        raw_count
-    } else {
-        raw_count.min(20)
-    };
+    let effective_extraction_source = sub.extraction_source;
+    let effective_knowledge = sub.knowledge.and_then(|k| k.mode).unwrap_or_default();
+    let effective_count = sub.count.unwrap_or(10);
+    if sub.exclude_domains.as_ref().is_some_and(|d| d.len() > 500) {
+        return Err("exclude_domains supports up to 500 domains".into());
+    }
     let effective_exclude = sub
         .exclude_domains
         .as_ref()
@@ -278,7 +270,7 @@ pub fn prepare_fanout_sub_query(
         && effective_extraction != SearchExtractionMode::FullPage
     {
         return Err(
-            "extraction_source is only supported when extraction is 'full_page'. Set extraction to 'full_page' (round >= 2) or omit extraction_source.".to_string(),
+            "extraction_source is only supported when extraction is 'full_page'. Set extraction to 'full_page' or omit extraction_source.".to_string(),
         );
     }
 
@@ -286,7 +278,16 @@ pub fn prepare_fanout_sub_query(
     let repair_re =
         SITE_REPAIR_RE.get_or_init(|| Regex::new(r"(?i)\bsite:\.([a-z]{2,12})\b").unwrap());
     let repaired = repair_re.replace_all(&sub.query, "site:$1");
-    let normalized = normalize_query_operators(&repaired, effective_exclude.is_some());
+    let mut normalized = normalize_query_operators(&repaired);
+    if let Some(v) = &host.include_domains {
+        normalized.include_domains = (!v.is_empty()).then(|| v.clone());
+    }
+    if host.language.is_some() {
+        normalized.language = host.language.clone();
+    }
+    if host.country.is_some() {
+        normalized.country = host.country.clone();
+    }
 
     if normalized.query.trim().is_empty() {
         return Err("Query is empty after normalizing search operators.".to_string());
@@ -305,6 +306,9 @@ pub fn prepare_fanout_sub_query(
     }
 
     if let Some(ref inc) = normalized.include_domains {
+        if host.boost_domains.as_ref().is_some_and(|d| !d.is_empty()) {
+            return Err("include_domains conflicts with boost_domains".into());
+        }
         if inc.len() > 500 {
             return Err("include_domains supports up to 500 domains.".to_string());
         }
@@ -323,6 +327,9 @@ pub fn prepare_fanout_sub_query(
         "language".to_string(),
         json!(normalized.language.unwrap_or_else(|| "EN".to_string())),
     );
+    if let Some(boost) = host.boost_domains.as_ref().filter(|v| !v.is_empty()) {
+        body.insert("boost_domains".into(), json!(boost));
+    }
     match effective_knowledge {
         KnowledgeMode::Standard => {
             body.insert("knowledge".to_string(), json!({ "mode": "standard" }));
@@ -330,7 +337,7 @@ pub fn prepare_fanout_sub_query(
         KnowledgeMode::Pro => {
             let mut k = Map::new();
             k.insert("mode".to_string(), json!("pro"));
-            if let Some(kc) = sub.knowledge_count {
+            if let Some(kc) = sub.knowledge.and_then(|k| k.count) {
                 k.insert("count".to_string(), json!(kc));
             }
             body.insert("knowledge".to_string(), Value::Object(k));

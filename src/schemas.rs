@@ -29,7 +29,7 @@ impl PerceivedDifficulty {
     }
 }
 
-/// Hybrid control (round >= 2): "highlights" (default on round 1), "none" (plain snippets), or "full_page" (round >= 2).
+/// Search content mode (default highlights).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchExtractionMode {
@@ -68,7 +68,7 @@ impl ExtractionSource {
     }
 }
 
-/// Licensed-knowledge retrieval mode (caller control on round >= 2; round 1 always uses licensed knowledge):
+/// Licensed-knowledge retrieval mode:
 /// `"standard"` (default, licensed-data answers), `"pro"` (adds structured people/companies lists), or `"off"`.
 /// `"core"` is a deprecated alias for `"standard"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
@@ -79,6 +79,30 @@ pub enum KnowledgeMode {
     Standard,
     Pro,
     Off,
+}
+
+/// Settings for licensed answers and structured list cards.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KnowledgeQuery {
+    /// Standard answers (default), pro people/company lists, or off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<KnowledgeMode>,
+    /// Rows per pro list, 1–25 (default 10). Ignored for other modes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 25))]
+    pub count: Option<u8>,
+}
+
+/// Structured people or company list returned by the knowledge provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct KnowledgeList {
+    /// Matching records, with fields supplied by the provider.
+    pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// Matches before truncation.
+    pub total_rows: u64,
+    /// Whether the provider omitted records.
+    pub truncated: bool,
 }
 
 /// Hybrid control: content-moderation filter (`off`, `moderate`, or `strict`).
@@ -110,30 +134,31 @@ pub struct FanoutSubQueryInput {
     pub freshness: Option<String>,
     /// Optional pagination offset (0–9, skipping `offset * count` results).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0, max = 9))]
     pub offset: Option<u8>,
-    /// Hybrid control: max results per section (default 10; capped at 20 on round 1, up to 50 on round >= 2).
+    /// Hybrid control: results per section (default 10; 1–50 with highlights, otherwise 1–100).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
     pub count: Option<u8>,
-    /// Hybrid control (round >= 2): "highlights" (default on round 1), "none" (plain snippets), or "full_page" (round >= 2).
+    /// Highlights (default), none for snippets, or full_page for page content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extraction: Option<SearchExtractionMode>,
-    /// Hybrid control (round >= 2, valid only when `extraction` is `"full_page"`): `"blend"`, `"cache"`, or `"fetch"`.
+    /// Valid only when `extraction` is `"full_page"`: `"blend"`, `"cache"`, or `"fetch"`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extraction_source: Option<ExtractionSource>,
-    /// Licensed-knowledge mode (round >= 2; round 1 always uses licensed knowledge): `"standard"` (default, licensed-data answers), `"pro"` (adds structured people/companies lists), or `"off"`. `"core"` is a deprecated alias for `"standard"`.
+    /// Licensed answers (standard). For people or companies use pro, quote names and request one list per query.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub knowledge: Option<KnowledgeMode>,
-    /// Rows per people/companies list card when `knowledge` is `"pro"` (1–25, default 10). Ignored outside `"pro"` mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub knowledge_count: Option<u8>,
+    pub knowledge: Option<KnowledgeQuery>,
     /// Hybrid control: content-moderation filter (`off`, `moderate`, or `strict`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safesearch: Option<SafesearchMode>,
-    /// Hybrid control (round >= 2, used when `extraction` is `"full_page"`): crawl timeout in seconds (1–60).
+    /// Hybrid control (used when `extraction` is `"full_page"`): crawl timeout in seconds (1–60).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 60))]
     pub crawl_timeout: Option<u8>,
     /// Hybrid control: domains to exclude (up to 500). Cannot be combined with inline `site:`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 500))]
     pub exclude_domains: Option<Vec<String>>,
 }
 
@@ -145,7 +170,7 @@ pub struct FanoutSearchInput {
     /// Optional search breadth for round >= 2: "easy" (1–2 sub-queries), "medium" (3–4 sub-queries), or "hard" (5–12 sub-queries). Omit on round 1 (Round 1 defaults to "medium", up to 4 parallel sub-queries).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub perceived_difficulty: Option<PerceivedDifficulty>,
-    /// 1-based search round (`1` for initial discovery; `>= 2` unlocks Hybrid parameters and caller difficulty overrides).
+    /// 1-based search round (`1` for initial discovery; `>= 2` allows caller difficulty overrides).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round: Option<u8>,
     /// Optional 1-based agent tool turn echoed with `next_turn` for stateless turn threading.
@@ -223,6 +248,9 @@ pub enum UnifiedEvidenceItem {
         /// Optional licensed knowledge record subtype.
         #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
         knowledge_type: Option<String>,
+        /// Structured records on pro people and company cards.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<KnowledgeList>,
         /// Entity or topic title for the knowledge fact.
         title: String,
         /// Structured factual summary from the licensed knowledge source.
@@ -419,7 +447,7 @@ pub struct FanoutExtractedDocument {
     pub intent_match_score: f64,
     /// True when `intent_match_score` clears the quality bar (`0.42` subpages, `0.50` soft-404s, `0.65+` bare domain roots).
     pub meets_intent: bool,
-    /// Intent-centered BM25 markdown window(s) bounded within the `<= 16,000`-char batch budget.
+    /// Selected markdown passages centered on the requested fact.
     pub markdown: String,
     /// Optional truncated HTML when `"html"` was requested in `formats`.
     #[serde(skip_serializing_if = "Option::is_none")]

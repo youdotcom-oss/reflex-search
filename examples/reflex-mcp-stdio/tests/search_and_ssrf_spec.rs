@@ -1,5 +1,6 @@
 use reflex_mcp_stdio::schemas::{
-    ExtractionSource, FanoutSubQueryInput, KnowledgeMode, SearchExtractionMode, UnifiedEvidenceItem,
+    ExtractionSource, FanoutSubQueryInput, KnowledgeMode, KnowledgeQuery, SearchExtractionMode,
+    UnifiedEvidenceItem,
 };
 use reflex_mcp_stdio::search::{compute_suggested_exclude_domains, prepare_fanout_sub_query};
 use reflex_mcp_stdio::ssrf::assert_public_http_url;
@@ -9,7 +10,7 @@ use reflex_mcp_stdio::usage::{
 use serde_json::json;
 
 #[test]
-fn pins_round_1_to_highlights_and_core_knowledge_and_unlocks_hybrid_on_round_2() {
+fn honors_explicit_hybrid_settings_in_every_round() {
     let sub_r1 = FanoutSubQueryInput {
         query: "semiconductor tariff exemptions 2026 site:ustr.gov lang:en loc:us".to_string(),
         freshness: None,
@@ -17,8 +18,10 @@ fn pins_round_1_to_highlights_and_core_knowledge_and_unlocks_hybrid_on_round_2()
         count: Some(40),
         extraction: Some(SearchExtractionMode::FullPage),
         extraction_source: Some(ExtractionSource::Fetch),
-        knowledge: Some(KnowledgeMode::Off),
-        knowledge_count: None,
+        knowledge: Some(KnowledgeQuery {
+            mode: Some(KnowledgeMode::Off),
+            count: None,
+        }),
         safesearch: None,
         crawl_timeout: Some(20),
         exclude_domains: None,
@@ -26,15 +29,15 @@ fn pins_round_1_to_highlights_and_core_knowledge_and_unlocks_hybrid_on_round_2()
     let r1 = prepare_fanout_sub_query(&sub_r1, 1).expect("round 1 ok");
     assert_eq!(r1.query, "semiconductor tariff exemptions 2026");
     assert_eq!(r1.include_domains, Some(vec!["ustr.gov".to_string()]));
-    assert_eq!(r1.body["count"], json!(20));
-    assert_eq!(r1.body["knowledge"], json!({ "mode": "standard" }));
+    assert_eq!(r1.body["count"], json!(40));
+    assert_eq!(r1.body["knowledge"], serde_json::Value::Null);
     assert_eq!(r1.body["country"], json!("US"));
     assert_eq!(r1.body["language"], json!("EN"));
     assert_eq!(
         r1.body["extraction"],
-        json!({ "extraction_mode": "highlights" })
+        json!({"extraction_mode":"full_page","extraction_source":"fetch","full_page":{"extraction_formats":["markdown"]}})
     );
-    assert!(r1.body.get("crawl_timeout").is_none());
+    assert_eq!(r1.body["crawl_timeout"], 20);
 
     let sub_r2 = FanoutSubQueryInput {
         query: "semiconductor tariff schedule filetype:.pdf".to_string(),
@@ -43,8 +46,7 @@ fn pins_round_1_to_highlights_and_core_knowledge_and_unlocks_hybrid_on_round_2()
         count: Some(30),
         extraction: Some(SearchExtractionMode::FullPage),
         extraction_source: Some(ExtractionSource::Blend),
-        knowledge: Some(KnowledgeMode::Standard),
-        knowledge_count: None,
+        knowledge: Some(KnowledgeQuery::default()),
         safesearch: None,
         crawl_timeout: Some(15),
         exclude_domains: Some(vec!["reuters.com".to_string()]),
@@ -82,7 +84,6 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_h
             extraction: None,
             extraction_source: None,
             knowledge: None,
-            knowledge_count: None,
             safesearch: None,
             crawl_timeout: None,
             exclude_domains: None,
@@ -95,7 +96,6 @@ fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_h
             extraction: None,
             extraction_source: None,
             knowledge: None,
-            knowledge_count: None,
             safesearch: None,
             crawl_timeout: None,
             exclude_domains: None,

@@ -2,7 +2,7 @@
 
 Check the actual server build, advertised schema, runtime guard, fingerprint, and a negative fixture. Stop if unclear. Historical documentation can disagree with the executing build. A local diagnostic is not a token-generation endpoint.
 
-## D0 v0.5.0 · SDK v0.7.0
+## Reflex Search v0.5.0 · SDK v0.7.0
 
 The `d0-v1` fitter with `d0:` fingerprint takes 1–300 `cases` of one target. Each needs nonempty `group_id`, Boolean `outcome`, matching `doc_kind`, and `text` containing the exact serialized payload below. Optional weight 0.1–5. Use trusted, model-attributable utility judgments, not model recommendations. Never infer utility from extraction, noncitation, a passing task, the last search or missing data.
 
@@ -15,4 +15,4 @@ No synthesized list from a response, fabricated activations, `rollouts`, `items`
 
 The runtime attempts fitting at ≥60 cases, ≥10 groups and ≥5 examples of each class. Five grouped folds evaluate the quantized correction; Brier delta ≤−.003, ECE ≤.08 and group-win Wilson lower bound ≥.52 are internal checks only. Validate classes per fold, independent calibration, fingerprint, token size <4 KiB, correct transport and held-out action effects. A null token leaves defaults unchanged; pass explicit identity for a control. Never put tokens in agent-visible arguments, prompts or logs.
 
-Only the D0 bundle is supported. Do not use tokens issued for another fingerprint. See [caller defaults](adapter-presets.md) and the [evaluation template](eval-and-grader-template.md).
+Only the Reflex Search bundle is supported. Do not use tokens issued for another fingerprint. See [caller defaults](adapter-presets.md) and the [evaluation template](eval-and-grader-template.md).

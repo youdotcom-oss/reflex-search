@@ -9,7 +9,7 @@ use reflex_mcp_stdio::schemas::{
 use reflex_mcp_stdio::weights::verify_artifact_dir;
 use std::path::PathBuf;
 
-fn cached_d0_artifact_dir() -> Option<PathBuf> {
+fn cached_model_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -44,6 +44,7 @@ fn bounds_cpu_gate2_candidates_to_14_web_4_know_12_choice_while_preserving_branc
         .map(|idx| CandidateKnowledgeHit {
             query: "branch-0-query".to_string(),
             knowledge_type: Some("answer".to_string()),
+            data: None,
             title: format!("Know {idx}"),
             description: format!("Fact {idx}"),
             attribution: vec!["Provider".to_string()],
@@ -66,8 +67,8 @@ fn bounds_cpu_gate2_candidates_to_14_web_4_know_12_choice_while_preserving_branc
 }
 
 #[test]
-fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring_on_cpu() {
-    let Some(art_dir) = cached_d0_artifact_dir() else {
+fn verifies_model_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring_on_cpu() {
+    let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
     verify_artifact_dir(&art_dir).expect("SHA256 verification of v0.5.0 weights");
@@ -83,7 +84,6 @@ fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring
         extraction: None,
         extraction_source: None,
         knowledge: None,
-        knowledge_count: None,
         safesearch: None,
         crawl_timeout: None,
         exclude_domains: None,
@@ -108,7 +108,6 @@ fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring
             extraction: None,
             extraction_source: None,
             knowledge: None,
-            knowledge_count: None,
             safesearch: None,
             crawl_timeout: None,
             exclude_domains: None,
@@ -121,7 +120,6 @@ fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring
             extraction: None,
             extraction_source: None,
             knowledge: None,
-            knowledge_count: None,
             safesearch: None,
             crawl_timeout: None,
             exclude_domains: None,
@@ -134,7 +132,6 @@ fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring
             extraction: None,
             extraction_source: None,
             knowledge: None,
-            knowledge_count: None,
             safesearch: None,
             crawl_timeout: None,
             exclude_domains: None,
@@ -259,7 +256,7 @@ fn verifies_d0_sha256_and_executes_gate1_gate2_turn_adaptive_and_extract_scoring
 
 #[test]
 fn exposes_unit_norm_encode_states_z() {
-    let Some(art_dir) = cached_d0_artifact_dir() else {
+    let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
     let engine = S1Engine::load(&art_dir).expect("load S1Engine v0.5.0");

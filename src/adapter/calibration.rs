@@ -115,7 +115,7 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
                 }
                 let out = &cache[&key];
                 ensure!(out.rank.len() == n, "missing raw worth");
-                (out.d0_z[idx].clone(), out.rank[idx].1 as f64)
+                (out.span_embeddings[idx].clone(), out.rank[idx].1 as f64)
             }
             (CalibrateTarget::ExtractRelevance, CalibrateDocKind::ExtractedDoc) => {
                 let d: crate::judge::DocToScore = serde_json::from_str(&row.text)?;

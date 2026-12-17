@@ -1,7 +1,7 @@
 //! Stateless ~3-5 KB HMAC-SHA256 `rxa1` adapter codec, OOD-guarded `st.z` shifter,
 //! built-in per-model MCP Resources, and 5-fold CV + 95% Wilson calibrator (1:1 parity with TypeScript).
 
-pub(crate) mod d0;
+pub(crate) mod calibration;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Mutex, OnceLock};
@@ -198,37 +198,6 @@ impl VerifiedReflexAdapter {
     }
 }
 
-fn f32_to_f16_bits(val: f32) -> u16 {
-    if val.is_nan() {
-        return 0x7e00;
-    }
-    let sign = if val.is_sign_negative() { 0x8000u16 } else { 0 };
-    let abs = val.abs() as f64;
-    if !abs.is_finite() {
-        return sign | 0x7c00;
-    }
-    if abs == 0.0 {
-        return sign;
-    }
-    if abs >= 65504.0 {
-        return sign | 0x7bff;
-    }
-    if abs < 2f64.powi(-14) {
-        let sub = (abs / 2f64.powi(-24)).round() as u16;
-        return sign | (sub & 0x03ff);
-    }
-    let exp = abs.log2().floor() as i32;
-    let mant = ((abs / 2f64.powi(exp) - 1.0) * 1024.0).round() as i32;
-    if mant >= 1024 {
-        let next_exp = exp + 1;
-        if next_exp > 15 {
-            return sign | 0x7bff;
-        }
-        return sign | (((next_exp + 15) as u16) << 10);
-    }
-    sign | (((exp + 15) as u16) << 10) | ((mant as u16) & 0x03ff)
-}
-
 fn f16_bits_to_f32(bits: u16) -> f32 {
     let sign = if (bits & 0x8000) == 0 {
         1.0f64
@@ -251,14 +220,6 @@ fn f16_bits_to_f32(bits: u16) -> f32 {
         };
     }
     (sign * 2f64.powi(exp - 15) * (1.0 + frac / 1024.0)) as f32
-}
-
-pub fn encode_float16_vec(vec: &[f32]) -> String {
-    let mut buf = Vec::with_capacity(vec.len() * 2);
-    for &v in vec {
-        buf.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
-    }
-    B64_STD.encode(buf)
 }
 
 pub fn decode_float16_vec(b64: &str, expected_dim: usize) -> Result<Vec<f32>> {
@@ -351,7 +312,7 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
     if let Some(cap) = focused_read_cap {
         ensure!(
             wire.encoder_fingerprint.starts_with("d0:") && (1..=2).contains(&cap),
-            "invalid D0 focused read policy"
+            "invalid Reflex Search focused read policy"
         );
     }
     let early_worth_milli = p.early_worth_milli;
@@ -770,103 +731,103 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         slug: "mercury-3",
         display_name: "Mercury 3",
         aliases: &["inception/mercury-3"],
-        summary: "mercury-3: D0 caller preset.",
+        summary: "mercury-3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "muse-wonder-1.0",
         display_name: "Muse Wonder 1.0",
         aliases: &["muse-wonder", "meta/muse-wonder"],
-        summary: "muse-wonder-1.0: D0 identity.",
+        summary: "muse-wonder-1.0: Reflex Search identity.",
     },
     ModelCatalogEntry {
         slug: "muse-ember-1.0",
         display_name: "Muse Ember 1.0",
         aliases: &["muse-ember", "meta/muse-ember"],
-        summary: "muse-ember-1.0: D0 identity.",
+        summary: "muse-ember-1.0: Reflex Search identity.",
     },
     ModelCatalogEntry {
         slug: "muse-spark-1.3",
         display_name: "Muse Spark 1.3",
         aliases: &["muse-spark", "meta/muse-spark-1.3"],
-        summary: "muse-spark-1.3: D0 identity.",
+        summary: "muse-spark-1.3: Reflex Search identity.",
     },
     ModelCatalogEntry {
         slug: "deepseek-v4.1-flash",
         display_name: "DeepSeek V4.1 Flash",
         aliases: &["deepseek/deepseek-v4.1-flash"],
-        summary: "deepseek-v4.1-flash: D0 caller preset.",
+        summary: "deepseek-v4.1-flash: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "deepseek-v4-pro",
         display_name: "DeepSeek V4 Pro",
         aliases: &["deepseek/deepseek-v4-pro"],
-        summary: "deepseek-v4-pro: D0 caller preset.",
+        summary: "deepseek-v4-pro: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen4-max",
         display_name: "Qwen4 Max",
         aliases: &["qwen/qwen4-max"],
-        summary: "qwen4-max: D0 caller preset.",
+        summary: "qwen4-max: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen3.8-max",
         display_name: "Qwen3.8 Max",
         aliases: &["qwen/qwen3.8-max-0902"],
-        summary: "qwen3.8-max: D0 caller preset.",
+        summary: "qwen3.8-max: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen3.8-flash",
         display_name: "Qwen3.8 Flash",
         aliases: &["qwen/qwen3.8-flash", "qwen3.8-27b"],
-        summary: "qwen3.8-flash: D0 caller preset.",
+        summary: "qwen3.8-flash: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "kimi-k3.1-pro",
         display_name: "Kimi K3.1 Pro",
         aliases: &["moonshotai/kimi-k3.1-pro"],
-        summary: "kimi-k3.1-pro: D0 caller preset.",
+        summary: "kimi-k3.1-pro: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "kimi-k3",
         display_name: "Kimi K3",
         aliases: &["moonshotai/kimi-k3"],
-        summary: "kimi-k3: D0 caller preset.",
+        summary: "kimi-k3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.4",
         display_name: "GLM 5.4",
         aliases: &["z-ai/glm-5.4"],
-        summary: "glm-5.4: D0 caller preset.",
+        summary: "glm-5.4: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.3",
         display_name: "GLM 5.3",
         aliases: &["z-ai/glm-5.3"],
-        summary: "glm-5.3: D0 caller preset.",
+        summary: "glm-5.3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.3-flash",
         display_name: "GLM 5.3 Flash",
         aliases: &["z-ai/glm-5.3-flash"],
-        summary: "glm-5.3-flash: D0 caller preset.",
+        summary: "glm-5.3-flash: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "beam-501b-a23b",
         display_name: "Beam 501B-A23B",
         aliases: &["reflection/beam-1.0-501b-a23b"],
-        summary: "beam-501b-a23b: D0 caller preset.",
+        summary: "beam-501b-a23b: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "minimax-m3",
         display_name: "MiniMax M3",
         aliases: &["minimax/minimax-m3"],
-        summary: "minimax-m3: D0 caller preset.",
+        summary: "minimax-m3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "gpt-oss-120b",
         display_name: "GPT-OSS 120B",
         aliases: &["openai/gpt-oss-120b"],
-        summary: "gpt-oss-120b: D0 identity.",
+        summary: "gpt-oss-120b: Reflex Search identity.",
     },
 ];
 
@@ -1215,7 +1176,7 @@ pub fn read_reflex_adapter_resource_with_artifact(
             "slug": "identity",
             "display_name": "Identity (Unshifted Default Reflex Heads)",
             "aliases": ["identity"],
-            "summary": "Pure pass-through to the default D0 Reflex decision heads and harness (zero probability shift, zero policy overrides; default for unknown models).",
+            "summary": "Pure pass-through to the default Reflex decision heads and harness (zero probability shift, zero policy overrides; default for unknown models).",
             "identity": true,
             "encoder_fingerprint": active_fp,
             "kid": kid,

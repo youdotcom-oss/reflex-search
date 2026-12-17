@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
-fn cached_d0_artifact_dir() -> Option<PathBuf> {
+fn cached_model_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -80,41 +80,54 @@ async fn spawn_mock_you_api() -> (String, Arc<AtomicUsize>) {
 
                 let (resp_body, usage_header) = if first_line.contains("/v1/search") {
                     let q_str = req_json["query"].as_str().unwrap_or("");
+                    if q_str == "engineers in Geneva" {
+                        assert_eq!(req_json["language"], "FR");
+                        assert_eq!(req_json["knowledge"], json!({"mode":"pro","count":3}));
+                        assert_eq!(req_json["boost_domains"], json!(["snb.ch"]));
+                    }
                     if q_str.contains("dead-branch") {
                         let gw_to = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 7\r\nConnection: close\r\n\r\ntimeout";
                         let _ = sock.write_all(gw_to.as_bytes()).await;
                         return;
                     }
-                    let body = json!({
-                        "results": {
-                            "web": [
-                                {
-                                    "url": "https://www.snb.ch/en/cpi-2022",
-                                    "title": "SNB Annual Report 2022",
-                                    "contents": {
-                                        "highlights": ["Swiss annual average CPI inflation stood at 2.8% in 2022."]
+                    let body = if q_str == "engineers in Geneva" {
+                        json!({"results":{"knowledge":[{
+                            "type":"people", "title":"Engineers in Geneva",
+                            "attribution":[{"name":"Example directory"}],
+                            "data":{"rows":[{"name":"Example"}],"total_rows":1,"truncated":false}
+                        }]}})
+                    } else {
+                        json!({
+                            "results": {
+                                "web": [
+                                    {
+                                        "url": "https://www.snb.ch/en/cpi-2022",
+                                        "title": "SNB Annual Report 2022",
+                                        "contents": {
+                                            "highlights": ["Swiss annual average CPI inflation stood at 2.8% in 2022."]
+                                        }
+                                    },
+                                    {
+                                        "url": "https://www.snb.ch/en/cpi-table-2022",
+                                        "title": "SNB Monthly CPI Table 2022",
+                                        "contents": {
+                                            "highlights": ["Monthly Swiss CPI series for 2022."]
+                                        }
                                     }
-                                },
-                                {
-                                    "url": "https://www.snb.ch/en/cpi-table-2022",
-                                    "title": "SNB Monthly CPI Table 2022",
-                                    "contents": {
-                                        "highlights": ["Monthly Swiss CPI series for 2022."]
+                                ],
+                                "knowledge": [
+                                    {
+                                        "type": "answer",
+                                        "title": "Switzerland CPI",
+                                        "description": "2.8% annual average in 2022.",
+                                        "as_of": "2022-12-31",
+                                        "attribution": [{ "name": "OECD" }]
                                     }
-                                }
-                            ],
-                            "knowledge": [
-                                {
-                                    "type": "answer",
-                                    "title": "Switzerland CPI",
-                                    "description": "2.8% annual average in 2022.",
-                                    "as_of": "2022-12-31",
-                                    "attribution": [{ "name": "OECD" }]
-                                }
-                            ]
-                        },
-                        "metadata": { "query": req_json["query"], "latency": 0.05 }
-                    });
+                                ]
+                            },
+                            "metadata": { "query": req_json["query"], "latency": 0.05 }
+                        })
+                    };
                     (
                         body.to_string(),
                         r#"{"v":1,"usage":[{"sku":"web_search","count":1}],"estimated_cost_usd":0.005}"#,
@@ -250,7 +263,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     let _ = srv_task.await;
 
     // 2. Authenticated server with live v0.5.0 S1Engine on CPU (or RRF fallback on cold CI)
-    let Some(art_dir) = cached_d0_artifact_dir() else {
+    let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
     let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
@@ -639,7 +652,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
     let (mock_base, _) = spawn_mock_you_api().await;
     let bin_path = env!("CARGO_BIN_EXE_reflex-mcp-stdio");
-    let art_opt = cached_d0_artifact_dir();
+    let art_opt = cached_model_artifact_dir();
     let expect_s1 = art_opt.is_some();
 
     let transport = TokioChildProcess::new(Command::new(bin_path).configure(|cmd| {
@@ -661,6 +674,45 @@ async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
         .await
         .expect("list tools over stdio");
     assert_eq!(tools.len(), 3);
+    let search = tools.iter().find(|t| t.name == "you-search").unwrap();
+    let tool = serde_json::to_value(search).unwrap();
+    let controls = &tool["_meta"]["com.you.com/search"]["schema"]["properties"];
+    assert_eq!(controls.as_object().unwrap().len(), 11);
+    assert_eq!(
+        controls["knowledge"]["properties"]["count"]["maximum"].as_f64(),
+        Some(25.0)
+    );
+    assert!(!tool["inputSchema"].to_string().contains("boost_domains"));
+    for t in tools.iter().filter(|t| t.name != "you-calibrate") {
+        assert!(
+            t.description
+                .as_deref()
+                .unwrap()
+                .starts_with("Cite supporting URLs beside claims.")
+        );
+    }
+    let mut params = CallToolRequestParams::new("you-search").with_arguments(
+        json!({
+            "intent": "Find engineers in Geneva",
+            "sub_queries": [{"query": "engineers in Geneva", "knowledge":{"count":3}}]
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    params.meta = Some(serde_json::from_value(json!({
+        "com.you.com/search": {"language":"FR","knowledge":{"mode":"pro"},"boost_domains":["snb.ch"]}
+    })).unwrap());
+    let host = client.call_tool(params.clone()).await.unwrap();
+    let answer = host.structured_content.unwrap();
+    assert_eq!(
+        answer["evidence"][0]["data"]["rows"][0]["name"], "Example",
+        "{answer}"
+    );
+    assert_eq!(host.meta.unwrap().0["you/reflex"]["used_s1"], expect_s1);
+    params.meta =
+        Some(serde_json::from_value(json!({"com.you.com/search":{"language":"invalid"}})).unwrap());
+    assert_eq!(client.call_tool(params).await.unwrap().is_error, Some(true));
 
     let res = client
         .call_tool(

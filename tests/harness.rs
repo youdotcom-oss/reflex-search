@@ -69,31 +69,66 @@ fn late_waves_survive_serialization_and_share_progress() {
     }
 }
 #[test]
-fn render_uses_registered_item_indices_not_array_positions() {
-    let out = call(
-        json!({"state":{},"op":"render","response":{"results":[{"extracted":false},{"extracted":true,"markdown":"text"}]},"citations":[[1,7]]}),
-    );
-    let docs = &out["params"]["results"];
-    assert_eq!(docs[1]["citation"], "[[7]]");
-    assert!(docs[0].get("citation").is_none());
-    assert_eq!(docs[1]["markdown"], "text");
+fn tools_request_url_attribution_without_numbered_rendering() {
+    use reflex_search::tool_specs::{ToolProjection, project_tool_contracts};
+    for tool in project_tool_contracts(ToolProjection::Mcp, false)
+        .as_array()
+        .unwrap()
+    {
+        assert!(
+            tool["description"]
+                .as_str()
+                .unwrap()
+                .starts_with("Cite supporting URLs beside claims.")
+        );
+    }
+    assert!(try_call(json!({"state":{},"op":"render","response":{},"citations":[]})).is_none());
 }
 fn call(request: Value) -> Value {
+    try_call(request).expect("valid harness operation")
+}
+#[test]
+fn embedded_skills_are_available_without_a_runtime() {
+    let files = ffi_call("read_skill", json!({})).unwrap();
+    for name in ["you-calibrate", "you-web"] {
+        let uri = format!("skill://{name}/SKILL.md");
+        let entry = files
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["uri"] == uri)
+            .expect("listed skill");
+        let file = ffi_call("read_skill", json!({"uri":uri})).unwrap();
+        assert_eq!(file["content"], entry["content"]);
+        assert!(
+            file["content"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("---\nname: {name}\n"))
+        );
+    }
+}
+fn try_call(request: Value) -> Option<Value> {
+    ffi_call("harness", request)
+}
+fn ffi_call(op: &str, request: Value) -> Option<Value> {
     let bytes = serde_json::to_vec(&request).unwrap();
     let mut len = 0;
     unsafe {
         let p = reflex_search_call(
             std::ptr::null_mut(),
-            b"harness".as_ptr(),
-            7,
+            op.as_ptr(),
+            op.len() as u64,
             bytes.as_ptr(),
             bytes.len() as u64,
             &mut len,
         );
-        assert!(!p.is_null(), "SDK must implement the harness operation");
+        if p.is_null() {
+            return None;
+        }
         let v = serde_json::from_slice(std::slice::from_raw_parts(p, len as usize)).unwrap();
         reflex_search_buf_free(p, len);
-        v
+        Some(v)
     }
 }
 #[test]

@@ -98,6 +98,7 @@ pub struct CandidateWebHit {
 pub struct CandidateKnowledgeHit {
     pub query: String,
     pub knowledge_type: Option<String>,
+    pub data: Option<crate::schemas::KnowledgeList>,
     pub title: String,
     pub description: String,
     pub attribution: Vec<String>,
@@ -694,7 +695,7 @@ pub fn format_fanout_summary_state(
     )
 }
 
-/// Gate 2 unified ranker & turn-adaptive router (D0).
+/// Gate 2 unified ranker & turn-adaptive router (Reflex Search).
 #[allow(clippy::too_many_arguments)]
 pub fn rank_and_route_with_s1(
     engine: Option<&S1Engine>,
@@ -1166,7 +1167,7 @@ pub fn rank_and_route_with_s1_with_progress(
             let z_vec: Option<Vec<f32>> = res_items
                 .get(1 + idx)
                 .and_then(|v| v.get("answers"))
-                .and_then(|a| a.get("d0_span_z"))
+                .and_then(|a| a.get("span_embedding"))
                 .and_then(|sz| sz.get("z"))
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -1276,6 +1277,7 @@ pub fn rank_and_route_with_s1_with_progress(
                     let as_of_clean = k.as_of.filter(|s| !s.trim().is_empty());
                     let item = UnifiedEvidenceItem::Knowledge {
                         knowledge_type: k.knowledge_type,
+                        data: k.data,
                         title: k.title,
                         description: truncate_chars(&k.description, 460),
                         attribution: k.attribution,
@@ -1836,30 +1838,6 @@ pub fn is_soft_404_content(title: &str, markdown: &str) -> bool {
 
 /// Builds a caller-visible `search_site_scoped` recovery hint when an extract fails due to a
 /// bare-root nav shell, soft-404, or upstream fetch error on a valid public domain.
-#[allow(clippy::too_many_arguments)]
-pub fn build_extract_recovery_hint(
-    url: &str,
-    document_intent: &str,
-    extracted: bool,
-    meets_intent: bool,
-    intent_match_score: f64,
-    title: &str,
-    markdown: &str,
-    ssrf_blocked: bool,
-) -> Option<ExtractRecoveryHint> {
-    build_extract_recovery_hint_with_floor(
-        url,
-        document_intent,
-        extracted,
-        meets_intent,
-        intent_match_score,
-        title,
-        markdown,
-        0.65,
-        ssrf_blocked,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn build_extract_recovery_hint_with_floor(
     url: &str,

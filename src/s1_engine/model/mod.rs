@@ -84,8 +84,7 @@ fn record_prompt_pass(tokens: usize) {
 
 pub const MAX_TOKENS: usize = 1024;
 
-#[path = "model/d0_forward.rs"]
-pub(crate) mod d0_forward;
+pub(crate) mod attention;
 
 #[derive(Clone, Debug)]
 pub struct LayerSpec {
@@ -301,7 +300,7 @@ pub struct Model {
     out_proj_lora: Option<LoraAdapter>,
     tokenizer: Tokenizer,
     sched: Scheduler,
-    lora2: d0_forward::SecondLora,
+    lora2: attention::SecondLora,
 }
 
 pub fn max_in_flight() -> usize {
@@ -418,7 +417,7 @@ impl Model {
             d,
         )?;
         drop(t);
-        let lora2 = d0_forward::SecondLora::load(model_dir, &cfg)?;
+        let lora2 = attention::SecondLora::load(model_dir, &cfg)?;
 
         Ok(Self {
             lora2,
@@ -436,10 +435,6 @@ impl Model {
             tokenizer,
             sched: Scheduler::new(),
         })
-    }
-
-    pub fn tokenize(&self, text: &str) -> Vec<u32> {
-        self.tokenizer.encode(text)
     }
 
     /// Encodes a prompt string with LoRA disabled (`0.0` drift against stock `EmbeddingGemma 2`).
@@ -918,7 +913,7 @@ pub(crate) fn attention(
 
 /// [`attention`] computing only query rows `>= q_from` (earlier rows of the output are left zero,
 /// except those sharing a 32-row block with `q_from`). `q_from == 0` is the shipped computation.
-/// Used by D0 block attention, where a block needs only its own rows.
+/// Used by Reflex Search block attention, where a block needs only its own rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn attention_from(
     q: &[f32],

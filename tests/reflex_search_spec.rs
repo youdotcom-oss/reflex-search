@@ -15,7 +15,7 @@ use reflex_search::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-fn cached_d0_artifact_dir() -> Option<PathBuf> {
+fn cached_model_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -407,8 +407,8 @@ fn handles_multibyte_utf8_tokens_without_panicking_in_operator_normalization() {
 }
 
 #[test]
-fn d0_catalog_identity_and_active_routes() {
-    let Some(dir) = cached_d0_artifact_dir() else {
+fn model_catalog_identity_and_active_routes() {
+    let Some(dir) = cached_model_artifact_dir() else {
         return;
     };
     let eng = S1Engine::load(&dir).unwrap();
@@ -441,8 +441,8 @@ fn d0_catalog_identity_and_active_routes() {
 }
 
 #[test]
-fn d0_rejects_inferred_labels_and_preserves_extraction_recovery() {
-    let Some(dir) = cached_d0_artifact_dir() else {
+fn model_rejects_inferred_labels_and_preserves_extraction_recovery() {
+    let Some(dir) = cached_model_artifact_dir() else {
         return;
     };
     let eng = S1Engine::load(&dir).unwrap();
@@ -502,7 +502,7 @@ fn d0_rejects_inferred_labels_and_preserves_extraction_recovery() {
 
 #[test]
 fn breadth_aware_stopping_protects_multifacet_round4_research_and_stops_focused_oversearch() {
-    let Some(art_dir) = cached_d0_artifact_dir() else {
+    let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
     let eng = S1Engine::load(&art_dir).expect("load S1Engine");
@@ -530,7 +530,7 @@ fn breadth_aware_stopping_protects_multifacet_round4_research_and_stops_focused_
         },
     };
 
-    // Frozen D0 permits an answer here; an unverified required quote must still force a read.
+    // Frozen Reflex Search permits an answer here; an unverified required quote must still force a read.
     let multifacet_hits = vec![
         reflex_search::judge::CandidateWebHit {
             query: "Volvo CE Mongolia dealer".to_string(),
@@ -692,8 +692,8 @@ fn formats_cumulative_progress_carriers_and_set_shape_head() {
     );
     assert!(state.contains("Progress: round=3 | prior_queries=6 | prior_extracts=2\n"));
 
-    if let Some(d0_dir) = cached_d0_artifact_dir() {
-        let eng = S1Engine::load(&d0_dir).unwrap();
+    if let Some(model_dir) = cached_model_artifact_dir() {
+        let eng = S1Engine::load(&model_dir).unwrap();
         assert!(eng.has_query("noul_intent_is_set_shaped"));
         let state_txt = "Intent: List all active patents in the FDA Orange Book for NDA 209552\nDifficulty: medium\nProgress: round=1 | prior_queries=0 | prior_extracts=0\nSub-queries (1): List all active patents in the FDA Orange Book for NDA 209552\nTop fused returns (5 total):\n1. [example.org/doc] Reference summary: Returned search highlights for query.";
         let res = eng
@@ -783,10 +783,10 @@ fn core_ffi_exposes_artifact_adapters_and_skills_without_mcp() {
 
 #[test]
 fn general_search_one_turn_direct_answers_bypass_min_answer_round() {
-    let Some(d0_dir) = cached_d0_artifact_dir() else {
+    let Some(model_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&d0_dir).expect("load v0.5.0");
+    let engine = S1Engine::load(&model_dir).expect("load v0.5.0");
 
     // 1. Simple 1-turn factoid ("Postgres default port") across both "easy" & omitted difficulty, and across identity & min_answer_round models
     for diff_opt in [Some("easy"), None] {
@@ -911,10 +911,10 @@ fn general_search_one_turn_direct_answers_bypass_min_answer_round() {
 
 #[test]
 fn multilingual_cjk_cyrillic_arabic_and_two_char_tokens_work_across_preflight_and_hints() {
-    let Some(d0_dir) = cached_d0_artifact_dir() else {
+    let Some(model_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&d0_dir).expect("load v0.5.0");
+    let engine = S1Engine::load(&model_dir).expect("load v0.5.0");
 
     // 1. Non-English + 2-char tech queries pass Gate-1 preflight with 0 false pruning
     let cases = [
@@ -966,7 +966,6 @@ fn multilingual_cjk_cyrillic_arabic_and_two_char_tokens_work_across_preflight_an
                 extraction: None,
                 extraction_source: None,
                 knowledge: None,
-                knowledge_count: None,
                 safesearch: None,
                 crawl_timeout: None,
                 exclude_domains: None,
@@ -1057,10 +1056,10 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
     ));
 
     // 2. Zero-result search returns Revise on first attempt and Stop after relaxed retry
-    let Some(d0_dir) = cached_d0_artifact_dir() else {
+    let Some(model_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&d0_dir).expect("load v0.5.0");
+    let engine = S1Engine::load(&model_dir).expect("load v0.5.0");
     let plan = search_plan(
         Some(&engine),
         json!({
@@ -1194,11 +1193,11 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
 }
 
 #[test]
-fn d0_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
-    let Some(d0_dir) = cached_d0_artifact_dir() else {
+fn model_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
+    let Some(model_dir) = cached_model_artifact_dir() else {
         return;
     };
-    reflex_search::weights::verify_artifact_dir(&d0_dir)
+    reflex_search::weights::verify_artifact_dir(&model_dir)
         .expect("intact v0.5.0 artifact must pass SHA-256 verification");
 
     let tmp = std::env::temp_dir().join(format!("reflex_sha_test_{}", std::process::id()));
@@ -1213,10 +1212,10 @@ fn d0_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
         "heads.json",
     ] {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(d0_dir.join(name), tmp.join(name)).unwrap();
+        std::os::unix::fs::symlink(model_dir.join(name), tmp.join(name)).unwrap();
     }
     // Copy heads.safetensors and flip 1 byte
-    let mut bad_heads = std::fs::read(d0_dir.join("heads.safetensors")).unwrap();
+    let mut bad_heads = std::fs::read(model_dir.join("heads.safetensors")).unwrap();
     bad_heads[128] ^= 0xFF;
     std::fs::write(tmp.join("heads.safetensors"), &bad_heads).unwrap();
 
@@ -1480,7 +1479,15 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
             auth: Some(ExecuteAuth::Detailed {
                 api_key: None,
                 bearer: None,
-                headers: internal_headers.clone(),
+                headers: internal_headers
+                    .clone()
+                    .into_iter()
+                    .chain([
+                        ("X-Search-Count".into(), "13".into()),
+                        ("x-search-knowledge-count".into(), "4".into()),
+                        ("X-Search-Exclude-Domains".into(), "a.test, b.test".into()),
+                    ])
+                    .collect(),
             }),
             endpoints: Some(ExecuteEndpoints {
                 search_url: Some(format!("{base_url}/v1/search")),
@@ -1491,6 +1498,10 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
             context: Some(ExecuteContext {
                 caller_model: None,
                 max_branches: Some(2),
+                search_overrides: serde_json::from_value(
+                    json!({"count":3,"knowledge":{"mode":"pro"}}),
+                )
+                .unwrap(),
                 host_round: Some(18),
                 bypass_page_cache: true,
                 debug_exchanges: true,
@@ -1506,6 +1517,17 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
     );
     let ex_list = gw_search.telemetry.exchanges.as_ref().unwrap();
     assert_eq!(ex_list.len(), 2);
+    for ex in ex_list {
+        assert_eq!(ex.request_body["count"], 13);
+        assert_eq!(
+            ex.request_body["knowledge"],
+            json!({"mode":"pro","count":4})
+        );
+        assert_eq!(
+            ex.request_body["exclude_domains"],
+            json!(["a.test", "b.test"])
+        );
+    }
     let raw_ex_json = serde_json::to_string(ex_list).unwrap();
     assert!(!raw_ex_json.contains("tenant-42"));
 
@@ -1632,7 +1654,7 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    let Some(art_dir) = cached_d0_artifact_dir() else {
+    let Some(art_dir) = cached_model_artifact_dir() else {
         eprintln!("[skip] no cached v0.5.0 weights; admission test requires a loaded S1Engine");
         return;
     };

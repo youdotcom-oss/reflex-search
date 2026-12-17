@@ -529,8 +529,7 @@ fn unwrap_state(raw_state: &Value) -> (String, String) {
     )
 }
 
-#[path = "s1/cons_heads.rs"]
-pub mod cons_heads;
+mod cons_heads;
 
 pub struct S1Engine {
     cons: cons_heads::ConsHeads,
@@ -552,7 +551,7 @@ impl S1Engine {
         crate::weights::verify_artifact_dir(artifact_dir)?;
         ensure!(
             super::simd::weights_mode() == super::simd::Weights::Int8,
-            "D0 requires INT8"
+            "Reflex Search requires INT8"
         );
         let heads_dir = artifact_dir;
         let heads_json_path = heads_dir.join("heads.json");
@@ -650,15 +649,6 @@ impl S1Engine {
             .into_iter()
             .map(|st| st.z)
             .collect()
-    }
-
-    pub fn encode_states_full(&self, pairs: &[(String, String)]) -> Vec<StateEncoding> {
-        self.model.encode_states_batch(pairs)
-    }
-
-    pub fn embed_prompts_batch(&self, prompts: &[String]) -> Vec<Vec<f32>> {
-        self.warm_prompts(prompts);
-        prompts.iter().map(|p| self.get_prompt_vec(p)).collect()
     }
 
     fn warm_prompts(&self, prompts: &[String]) {
@@ -1097,23 +1087,23 @@ impl S1Engine {
         Ok(out_items)
     }
 
-    pub(crate) fn d0_tokenize_with_ends(
+    pub(crate) fn tokenize_with_ends(
         &self,
         prefix_chars: usize,
         text: &str,
     ) -> (Vec<u32>, Vec<bool>, Vec<usize>) {
-        self.model.d0_tokenize_with_ends(prefix_chars, text)
+        self.model.tokenize_with_ends(prefix_chars, text)
     }
 
-    pub(crate) fn d0_encode_piece(&self, text: &str) -> Vec<u32> {
-        self.model.d0_encode_piece(text)
+    pub(crate) fn encode_piece(&self, text: &str) -> Vec<u32> {
+        self.model.encode_piece(text)
     }
 
-    pub(crate) fn d0_bos_eos(&self) -> (u32, u32) {
-        self.model.d0_bos_eos()
+    pub(crate) fn bos_eos(&self) -> (u32, u32) {
+        self.model.bos_eos()
     }
 
-    pub(crate) fn d0_prompt_vec(&self, qid: &str) -> Option<Vec<f32>> {
+    pub(crate) fn ranking_prompt(&self, qid: &str) -> Option<Vec<f32>> {
         self.query_texts.get(qid).map(|t| self.get_prompt_vec(t))
     }
 

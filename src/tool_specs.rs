@@ -14,18 +14,13 @@ pub const YOU_SEARCH_TOOL_NAME: &str = "you-search";
 pub const YOU_EXTRACT_TOOL_NAME: &str = "you-extract";
 pub const YOU_CALIBRATE_TOOL_NAME: &str = "you-calibrate";
 
-pub const REFLEX_SEARCH_TOOL_NAME: &str = YOU_SEARCH_TOOL_NAME;
-pub const REFLEX_EXTRACT_TOOL_NAME: &str = YOU_EXTRACT_TOOL_NAME;
-
 pub const YOU_SEARCH_TITLE: &str = "You.com Parallel Web & Knowledge Search";
 pub const YOU_EXTRACT_TITLE: &str = "You.com Parallel Web & PDF Extract with Intent Scoring";
-pub const YOU_CALIBRATE_TITLE: &str = "Calibrate a D0 residual from verified grouped outcomes";
-
-pub const REFLEX_SEARCH_TITLE: &str = YOU_SEARCH_TITLE;
-pub const REFLEX_EXTRACT_TITLE: &str = YOU_EXTRACT_TITLE;
+pub const YOU_CALIBRATE_TITLE: &str =
+    "Calibrate a Reflex Search residual from verified grouped outcomes";
 
 pub const YOU_SEARCH_DESCRIPTION: &str = concat!(
-    "Run parallel web and knowledge sub-queries in one round and receive a single deduplicated, relevance-ranked `evidence` list scored against your `intent`, plus stateless state (`round`, `turn`, `next_round`, `next_turn`) and routing guidance (`next_step`, `recommended_difficulty_next_round`, `recommended_extract_urls`, and `suggested_exclude_domains`).\n>\n",
+    "Cite supporting URLs beside claims. Run parallel web and knowledge sub-queries in one round and receive a single deduplicated, relevance-ranked `evidence` list scored against your `intent`, plus stateless state (`round`, `turn`, `next_round`, `next_turn`) and routing guidance (`next_step`, `recommended_difficulty_next_round`, `recommended_extract_urls`, and `suggested_exclude_domains`).\n>\n",
     "How to use `you-search` across rounds:\n",
     "- Always call `you-search` at `round: 1` before answering factual, financial, clinical, legal, or time-sensitive tasks (skip `round: 1` search only when extracting an exact URL from the prompt or a deterministic canonical registry URL).\n",
     "- On `round: 1`: omit `perceived_difficulty` and issue `3–4` complementary sub-queries covering distinct facets or entities (Round 1 runs at `\"medium\"` breadth, up to `4` parallel sub-queries).\n",
@@ -34,17 +29,14 @@ pub const YOU_SEARCH_DESCRIPTION: &str = concat!(
 );
 
 pub const YOU_EXTRACT_DESCRIPTION: &str = concat!(
-    "Fetch full markdown/HTML from 1–6 public webpage or PDF URLs concurrently in a single call, centering each document BM25 window on its `document_intent` (`<= 16,000` total chars per batch) and returning stateless state (`round`, `turn`, `next_round`, `next_turn`), `intent_match_score` (`0..1`), `meets_intent`, and an optional recovery `hint` per document.\n>\n",
+    "Cite supporting URLs beside claims. Fetch focused evidence from 1–6 public webpage or PDF URLs concurrently in a single call, selecting passages for each `document_intent` and returning progress (`round`, `turn`, `next_round`, `next_turn`), `intent_match_score` (`0..1`), `meets_intent`, and an optional recovery `hint` per document.\n>\n",
     "How to use:\n",
     "- Pass URLs from `recommended_extract_urls`, literal prompt URLs, or deterministic canonical registry URLs (such as `clinicaltrials.gov/study/NCT...`, `law.cornell.edu/ucc/...`, or `sec.gov` EDGAR feeds) together in `requests`.\n",
     "- Do NOT guess non-canonical deep paths or extract bare domain homepages (`https://example.com/`) to locate subpages — run `you-search` with `site:example.com` first, or follow `results[].hint.suggested_query` when returned.\n",
-    "- Set a specific `document_intent` on each URL stating the exact fact, table, quote, or claim sought; distant uncovered query terms automatically unlock dual disjoint BM25 windows on long filings."
+    "- Set a specific `document_intent` on each URL stating the exact fact, table, quote, or claim sought."
 );
 
-pub const REFLEX_SEARCH_DESCRIPTION: &str = YOU_SEARCH_DESCRIPTION;
-pub const REFLEX_EXTRACT_DESCRIPTION: &str = YOU_EXTRACT_DESCRIPTION;
-
-pub const YOU_CALIBRATE_DESCRIPTION: &str = "d0-v1. Audit model and harness traces locally first. Supply one directly supervised target; text is serialized {context,candidate_id} for a web finalist or an exact displayed DocToScore for extraction. See skill://you-calibrate/references/contract.md. No rollouts, policy overrides or stop fitting. Insufficient evidence returns no token.";
+pub const YOU_CALIBRATE_DESCRIPTION: &str = "Audit model and harness traces locally first. Supply one directly supervised target; text is serialized {context,candidate_id} for a web finalist or an exact displayed DocToScore for extraction. See skill://you-calibrate/references/contract.md. No rollouts, policy overrides or stop fitting. Insufficient evidence returns no token.";
 
 /// Wire projection format for tool definitions exported by `reflex-search`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,18 +274,31 @@ pub fn canonical_tool_contracts(include_calibrate: bool) -> Vec<CanonicalToolCon
 impl CanonicalToolContract {
     pub fn project(&self, projection: ToolProjection) -> Value {
         match projection {
-            ToolProjection::Mcp => json!({
-                "name": self.name,
-                "title": self.title,
-                "description": self.description,
-                "inputSchema": self.input_schema,
-                "outputSchema": self.output_schema,
-                "annotations": {
-                    "readOnlyHint": self.read_only_hint,
-                    "destructiveHint": self.destructive_hint,
-                    "openWorldHint": self.open_world_hint,
+            ToolProjection::Mcp => {
+                let mut tool = json!({
+                    "name": self.name,
+                    "title": self.title,
+                    "description": self.description,
+                    "inputSchema": self.input_schema,
+                    "outputSchema": self.output_schema,
+                    "annotations": {
+                        "readOnlyHint": self.read_only_hint,
+                        "destructiveHint": self.destructive_hint,
+                        "openWorldHint": self.open_world_hint,
+                    }
+                });
+                if self.name == YOU_SEARCH_TOOL_NAME {
+                    let mut schema = clean_object_schema::<crate::search::SearchOverrides>(true);
+                    let props = &mut schema["properties"];
+                    props["country"]["enum"] = json!(crate::search::SUPPORTED_COUNTRIES);
+                    props["language"]["enum"] = json!(crate::search::SUPPORTED_LANGUAGES);
+                    tool["_meta"] = json!({(crate::search::SEARCH_META_KEY): {
+                        "description":"Trusted tools/call _meta overrides for every sub-query. Host values win. Language, country, include_domains and boost_domains are host-only.",
+                        "schema":schema
+                    }});
                 }
-            }),
+                tool
+            }
             ToolProjection::OpenAiChat {
                 include_output_schema,
             } => {
