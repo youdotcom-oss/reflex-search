@@ -4,7 +4,7 @@ Give an agent two tools: **`you-search`** finds and ranks evidence for a questio
 
 Use this SDK if you want to send several searches at once and get **one ranked evidence list** rather than merge results, rerank snippets and decide which pages to fetch yourself. If you need an unmodified search response or every byte of a page, use the [You.com APIs](https://you.com/docs) directly.
 
-[Integration guide for AI agents](docs/integration-guide.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
+[Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
 
 ## Start with MCP
 
@@ -90,7 +90,7 @@ Most callers need no overrides. For a trusted host rule, send it **outside** `ar
 - **Per query or host:** `count`, `extraction`, `extraction_source`, `crawl_timeout`, `safesearch`, `exclude_domains`, `knowledge`. Defaults are 10 results per section, highlights and standard knowledge. `knowledge.mode` accepts `standard`, `pro` or `off`. Pro adds people and company cards with `data.rows`, `data.total_rows` and `data.truncated`; `knowledge.count` limits each list to 1–25 rows, not web results.
 - **Host only:** `language`, `country`, `include_domains`, `boost_domains`. Nonempty includes conflict with exclusions or boosts. Domain filters guide retrieval; they do not authorize subsequent URL access.
 
-Discover constraints at `tools/list → you-search → _meta["com.you.com/search"].schema`. In Rust or the C ABI use `context.search_overrides`. For HTTP integrations, pass trusted `X-Search-*` headers in `auth.headers`, e.g. `X-Search-Knowledge: pro` and `X-Search-Knowledge-Count: 5`. Headers win over host settings, which win over model settings. Knowledge mode and count merge independently. Never copy model-generated values into a trusted channel.
+See [Search Parameter Controls](docs/search-parameter-controls.md) for schema discovery, override precedence, SDK and HTTP settings, and a worked example across two search branches.
 
 ## Embed in a Rust application
 
