@@ -499,9 +499,12 @@ pub async fn ensure_weights_in_dir(
     target_dir: Option<&Path>,
     hf_token: Option<&str>,
 ) -> Result<PathBuf> {
-    let (dir, plans) = plan_artifact_downloads(target_dir.map(PathBuf::from))?;
+    let target = target_dir.map(PathBuf::from);
+    let (dir, plans) = tokio::task::spawn_blocking(move || plan_artifact_downloads(target))
+        .await
+        .context("join model verification task")??;
     if plans.is_empty() {
-        verify_artifact_dir(&dir)?;
+        // The planner has just verified every file by digest.
         return Ok(dir);
     }
 
@@ -631,6 +634,51 @@ impl ReflexRuntime {
             Some(Arc::new(S1Engine::load(&dir)?))
         };
         Self::with_engine(config, engine)
+    }
+
+    /// Initialize one verified, prewarmed runtime before marking a server ready.
+    ///
+    /// This requires local weights and enabled S1. It never downloads or falls back to RRF.
+    /// Call once per serving process and clone the result into request handlers. Clones share
+    /// the encoder, admission permits, HTTP pool, page cache and defaults. Pass credentials and
+    /// caller identity on the request, not through [`Self::configure`]. Drop the last clone
+    /// after draining requests to release the model. There is no process-global model singleton.
+    ///
+    /// ```no_run
+    /// use reflex_search::runtime::{ExecuteAuth, ExecuteContext, ExecuteRequest, ReflexRuntime, RuntimeConfig};
+    /// # async fn serve(args: serde_json::Value, key: String, caller: String, zdr: bool) -> anyhow::Result<()> {
+    /// // Startup: put this in the Rust server's shared application state.
+    /// let mut config = RuntimeConfig::from_env();
+    /// config.default_api_key = None;
+    /// let app = ReflexRuntime::start_resident(config).await?;
+    ///
+    /// // Handler: take identity, credentials and privacy settings from the authenticated host.
+    /// let runtime = app.clone();
+    /// let mut request = ExecuteRequest::new("you-search", args);
+    /// request.auth = Some(ExecuteAuth::ApiKey(key));
+    /// request.context = Some(ExecuteContext {
+    ///     caller_model: Some(caller),
+    ///     zdr_bypass: zdr.then_some(true),
+    ///     bypass_page_cache: true,
+    ///     ..Default::default()
+    /// });
+    /// let response = runtime.execute(request).await;
+    /// # Ok(()) }
+    /// ```
+    pub async fn start_resident(config: RuntimeConfig) -> Result<Self> {
+        if config.disable_s1 {
+            bail!("resident runtime requires S1");
+        }
+        tokio::task::spawn_blocking(move || {
+            let runtime = Self::new(config)?;
+            runtime
+                .s1_engine()
+                .context("missing resident S1 engine")?
+                .warm_search();
+            Ok(runtime)
+        })
+        .await
+        .context("join resident runtime initialization")?
     }
 
     /// Builds a [`ReflexRuntime`] from standard environment variables (`YDC_API_KEY`, `S1_ARTIFACT_DIR`, etc.).

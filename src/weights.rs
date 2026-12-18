@@ -2,7 +2,10 @@
 //! for `youdotcom/reflex-search` (`v0.5.0`, Apache-2.0 weights on Hugging Face).
 
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(target_arch = "aarch64")]
+use artifact_sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "aarch64"))]
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::Read;
@@ -75,13 +78,21 @@ pub fn sha256_file_hex(path: &Path) -> Result<String> {
     Ok(hex)
 }
 
+// Only the matching v0.5.0 inference export from examples/compact_int8.rs is accepted.
+const COMPACT_INT8_SHA256: &str =
+    "e2562e8fa75c69880bd39c6751d606950ba6714d2a10d09a46f4961f9780890f";
+
+fn matches_digest(name: &str, actual: &str, expected: &str) -> bool {
+    actual == expected || (name == "model.safetensors" && actual == COMPACT_INT8_SHA256)
+}
+
 /// Verifies all ten files, including the adapter catalog, by digest.
 pub fn verify_artifact_dir(dir: &Path) -> Result<()> {
     for &(name, expected_sha) in REFLEX_FILES {
         let p = dir.join(name);
         ensure!(p.exists(), "missing artifact file {}", p.display());
         let actual = sha256_file_hex(&p)?;
-        if actual != expected_sha {
+        if !matches_digest(name, &actual, expected_sha) {
             bail!(
                 "SHA256 mismatch on {}: actual={actual} expected={expected_sha}",
                 p.display()
@@ -134,17 +145,13 @@ pub fn plan_artifact_downloads(
     std::fs::create_dir_all(&target_dir)
         .with_context(|| format!("create {}", target_dir.display()))?;
 
-    if verify_artifact_dir(&target_dir).is_ok() {
-        return Ok((target_dir, Vec::new()));
-    }
-
     let base_url = format!("https://huggingface.co/{REFLEX_MODEL_REPO}/resolve/{REFLEX_MODEL_REV}");
     let mut missing = Vec::new();
     for &(name, expected_sha) in REFLEX_FILES {
         let dest_path = target_dir.join(name);
         if dest_path.exists()
             && let Ok(actual) = sha256_file_hex(&dest_path)
-            && actual == expected_sha
+            && matches_digest(name, &actual, expected_sha)
         {
             continue;
         }

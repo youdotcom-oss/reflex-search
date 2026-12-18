@@ -1,4 +1,4 @@
-//! safetensors buffers: header index and typed tensor readers (`BF16`, `F16`, and `F32`).
+//! Safetensors header index and typed readers (`BF16`, `F16`, `F32`, and row-scaled `I8`).
 
 use crate::s1_engine::simd::{Packed, bf16_to_f32};
 use anyhow::{Context, Result, bail, ensure};
@@ -221,18 +221,9 @@ impl<'a> Tensors<'a> {
     }
 
     pub(crate) fn packed(&self, name: &str, n: usize, k: usize) -> Result<Packed> {
-        let (e, is_f16) = self.entry_any_16(name, &[n, k])?;
-        let raw = &self.buf[e.start..e.end];
-        if !is_f16 {
-            Ok(Packed::from_le_bytes(raw, n, k))
-        } else {
-            let mut bf_bytes = Vec::with_capacity(raw.len());
-            for &b in raw.as_chunks::<2>().0 {
-                let bf = f32_to_bf16_bits(f16_to_f32(u16::from_le_bytes(b)));
-                bf_bytes.extend_from_slice(&bf.to_le_bytes());
-            }
-            Ok(Packed::from_le_bytes(&bf_bytes, n, k))
-        }
+        self.packed_slices(name, 1, n, k)?
+            .pop()
+            .context("missing matrix")
     }
 
     pub(crate) fn packed_slices(
@@ -242,6 +233,20 @@ impl<'a> Tensors<'a> {
         n: usize,
         k: usize,
     ) -> Result<Vec<Packed>> {
+        if self.index.get(name).is_some_and(|e| e.dtype == "I8") {
+            let rows = slices * n;
+            let e = self.entry_exact(name, "I8", &[rows, k])?;
+            let scales = self.f32(&format!("{name}.scale"), &[rows])?;
+            ensure!(
+                scales.iter().all(|s| s.is_finite() && *s > 0.),
+                "{name}: invalid INT8 scale"
+            );
+            return Ok(self.buf[e.start..e.end]
+                .chunks_exact(n * k)
+                .zip(scales.chunks_exact(n))
+                .map(|(codes, scale)| Packed::from_int8(codes, scale, k))
+                .collect());
+        }
         let (e, is_f16) = self.entry_any_16(name, &[slices * n, k])?;
         let raw = &self.buf[e.start..e.end];
         let chunk_bytes = n * k * 2;

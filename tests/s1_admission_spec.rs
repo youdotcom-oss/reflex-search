@@ -175,6 +175,77 @@ async fn runtime(mock: &Mock, dir: PathBuf, workers: usize, budget_ms: u64) -> R
         .unwrap()
 }
 
+#[tokio::test]
+async fn resident_startup_rejects_disabled_or_missing_engine() {
+    let mock = spawn_mock(false).await;
+    let mut config = cfg(
+        &mock,
+        PathBuf::from("nonexistent-reflex-artifacts"),
+        1,
+        30_000,
+    );
+    config.disable_s1 = true;
+    let err = ReflexRuntime::start_resident(config.clone())
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("requires S1"));
+    config.disable_s1 = false;
+    let err = ReflexRuntime::start_resident(config).await.err().unwrap();
+    assert!(err.to_string().contains("missing artifact"));
+}
+
+#[tokio::test]
+async fn resident_runtime_shares_warm_engine_and_admission_across_callers() {
+    let Some(dir) = weights_dir() else { return };
+    let mock = spawn_mock(true).await;
+    let configured = cfg(&mock, dir, 1, 30_000);
+    let started = Instant::now();
+    let runtime = ReflexRuntime::start_resident(configured).await.unwrap();
+    let ready = started.elapsed();
+    assert_eq!(mock.in_flight.load(Ordering::SeqCst), 0);
+    let other = runtime.clone();
+    assert!(Arc::ptr_eq(
+        runtime.s1_engine().unwrap(),
+        other.s1_engine().unwrap()
+    ));
+    let held = runtime.test_drain_s1_permits(1);
+    assert_eq!(other.s1_available_permits(), 0);
+    drop(held);
+    let search = |rt: ReflexRuntime, model: &'static str| {
+        tokio::spawn(async move {
+            let mut req = ExecuteRequest::new("you-search", search_args(1));
+            req.context = Some(reflex_search::runtime::ExecuteContext {
+                caller_model: Some(model.into()),
+                ..Default::default()
+            });
+            rt.execute(req).await
+        })
+    };
+    let a = search(runtime.clone(), "glm-5.4");
+    let b = search(other, "mercury-3");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while mock.in_flight.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("both HTTP calls must overlap with only one S1 permit");
+    assert_eq!(runtime.s1_available_permits(), 1);
+    mock.release.store(true, Ordering::SeqCst);
+    for (task, model) in [(a, "glm-5.4"), (b, "mercury-3")] {
+        let result = task.await.unwrap();
+        assert!(!result.is_error);
+        assert_eq!(result.structured_content.unwrap()["adapter_applied"], model);
+        let stats = result.telemetry.s1_reduce.unwrap().stats;
+        assert_eq!((stats.state_passes, stats.prompt_passes), (3, 0));
+    }
+    let engine = Arc::downgrade(runtime.s1_engine().unwrap());
+    drop(runtime);
+    assert!(engine.upgrade().is_none());
+    eprintln!("resident ready after {ready:?}");
+}
+
 /// FINDING 1 invariant: while upstream requests are in flight, ALL S1 permits are free.
 /// Fails if a permit is held across the HTTP fan-out (the v0.5.9 bug / finding-1 mutation).
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

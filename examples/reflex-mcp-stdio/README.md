@@ -20,6 +20,24 @@ Both skills are discoverable through the SEP-2640 MCP Skills Extension (`io.mode
 cargo build --release -p reflex-mcp-stdio
 ```
 
+On Linux ARM64, opt in to the [KleidiAI BF16 kernel](../../vendor/kleidiai/README.md) with a C compiler that supports `-march=armv8.2-a+bf16`:
+
+```bash
+cargo build --release -p reflex-mcp-stdio --features youdotcom-reflex-search/kleidiai
+```
+
+Leave `EG2_BF16` unset for automatic selection. On a supported CPU, the SDK expands the encoder's signed INT8 codes once at load time and keeps them in BF16 panels. This trades roughly 130 MiB of additional weight storage per loaded engine for lower warm latency. The checkpoint, activation precision and output scales are unchanged. Set `EG2_BF16=bfmmla` before startup to compare against the built-in kernel without rebuilding. CPUs without BF16, SME-selected runs and other platforms keep their existing paths.
+
+On Apple Silicon, opt in to Accelerate for the INT8 encoder's NEON matrix products:
+
+```bash
+cargo build --release -p reflex-mcp-stdio --features youdotcom-reflex-search/apple-accelerate
+```
+
+This keeps the checkpoint and INT8 codes unchanged. The runtime expands one weight matrix at a time into reusable per-thread scratch and applies the output scales after SGEMM. Existing SME and explicit BF16 paths take precedence. Other platforms keep their normal kernels. Accelerate manages its own threads independently of Rayon; compare warm latency and throughput at your intended concurrency.
+
+For CPU sizing, leave `RAYON_NUM_THREADS` unset to use Rayon's available parallelism and the encoder's size-dependent pools. Set a positive `RAYON_NUM_THREADS` to pin the pool size instead (not CPU affinity). In a pod, size the pool against the process CPU quota and affinity, not the node's total core count. If multiple server processes share the quota, allow for all of them. `SYSTEM_ONE_THREADS` is not a Reflex setting.
+
 On first startup, `reflex-mcp-stdio` automatically downloads and SHA-256-verifies the companion Apache-2.0 checkpoint from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.5.0` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
 
 ### Example `mcp.json`

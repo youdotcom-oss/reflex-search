@@ -143,7 +143,9 @@ impl Scheduler {
                 if wait {
                     std::thread::sleep(w);
                 }
-                self.dispatch(model, cap);
+                crate::s1_engine::model::within_cpu_budget(|| {
+                    self.dispatch(model, cap.min(max_in_flight()))
+                });
                 st = self.lock();
                 st.busy = false;
                 self.cv.notify_all();

@@ -15,6 +15,25 @@ use std::sync::OnceLock;
 use std::time::Instant;
 use url::Url;
 
+pub(crate) const NEXT_ACTIONS: [(&str, &str); 4] = [
+    (
+        "answer",
+        "Answer directly from the returned highlights and knowledge facts because they already state the requested facts clearly.",
+    ),
+    (
+        "read",
+        "Call reflex-extract on the top-ranked authoritative URL(s) because full page tables, quotes, or detailed verification are needed.",
+    ),
+    (
+        "revise",
+        "Revise and run a follow-up search with relaxed constraints or new angles because current returns are empty or off-target.",
+    ),
+    (
+        "stop",
+        "Stop searching and state the remaining evidence gap because repeated searches failed to surface authoritative sources.",
+    ),
+];
+
 const INTENT_TOKEN_STOPWORDS: &[&str] = &[
     "in",
     "on",
@@ -1064,18 +1083,17 @@ pub fn rank_and_route_with_s1_with_progress(
             "criteria": ["Empty", "OffTarget", "Partial", "MostlyCovered", "Complete"],
         }),
     );
+    let actions: Map<String, Value> = NEXT_ACTIONS
+        .into_iter()
+        .chain([("none_of_the_above", "None of the candidate actions apply.")])
+        .map(|(k, v)| (k.into(), Value::from(v)))
+        .collect();
     summary_qs.insert(
         "choice_next_step".to_string(),
         json!({
             "type": "choice",
             "instructions": "Given the research intent and current parallel search returns, which next action should the search runtime take?",
-            "criteria": {
-                "answer": "Answer directly from the returned highlights and knowledge facts because they already state the requested facts clearly.",
-                "read": "Call reflex-extract on the top-ranked authoritative URL(s) because full page tables, quotes, or detailed verification are needed.",
-                "revise": "Revise and run a follow-up search with relaxed constraints or new angles because current returns are empty or off-target.",
-                "stop": "Stop searching and state the remaining evidence gap because repeated searches failed to surface authoritative sources.",
-                "none_of_the_above": "None of the candidate actions apply."
-            }
+            "criteria": actions
         }),
     );
     // Always extract `state_z` on the Gate-2 summary item (`0.0 ms` extra forward pass) so

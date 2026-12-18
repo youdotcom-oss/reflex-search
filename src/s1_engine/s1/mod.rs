@@ -628,6 +628,13 @@ impl S1Engine {
         Ok(eng)
     }
 
+    /// Precompute the fixed next-action prompts before accepting traffic. No caller data or HTTP.
+    pub fn warm_search(&self) {
+        self.warm_prompts(
+            &crate::judge::NEXT_ACTIONS.map(|(_, text)| format!("title: candidate | text: {text}")),
+        );
+    }
+
     pub fn has_query(&self, qid: &str) -> bool {
         self.query_texts.contains_key(qid)
     }
