@@ -267,7 +267,7 @@ fn flush_word_token(cur: &mut String, out: &mut HashSet<String>) {
     }
 }
 
-fn extract_substantive_tokens(s: &str) -> HashSet<String> {
+pub(crate) fn extract_substantive_tokens(s: &str) -> HashSet<String> {
     let mut out = HashSet::new();
     let mut cur = String::new();
     let mut prev_cjk: Option<char> = None;
@@ -1248,7 +1248,7 @@ pub fn rank_and_route_with_s1_with_progress(
                         domain: domain_of_url(&h.url),
                         url: h.url,
                         title: h.title,
-                        highlights: truncate_chars(&h.snippet, 460),
+                        highlights: h.snippet,
                         page_age: h.page_age,
                         matched_query: h.query,
                         branch_hits: if h.branch_count > 1 {

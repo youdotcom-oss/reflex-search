@@ -471,13 +471,8 @@ pub fn compute_recommended_next_difficulty(
     coverage: Option<f64>,
     evidence_count: usize,
 ) -> PerceivedDifficulty {
-    static MULTIHOP_RE: OnceLock<Regex> = OnceLock::new();
-    let re = MULTIHOP_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:every|all\b.*\bthat|how many|compare|each of|for both|list all)\b")
-            .unwrap()
-    });
     let cov = coverage.unwrap_or(if evidence_count >= 4 { 0.5 } else { 0.25 });
-    let is_multihop = re.is_match(intent);
+    let is_multihop = crate::judge::intent_is_multifacet_research(intent);
     if round >= 3 {
         return if cov < 0.35 && is_multihop {
             PerceivedDifficulty::Medium

@@ -42,9 +42,11 @@ The following JSON is the tool's `arguments` object, not a raw REST body. Give `
 }
 ```
 
-Read MCP `structuredContent` or SDK `structured_content` once. Don't also add a text copy of the same JSON to model context. Look at `evidence[]`:
+A successful search has two views. Send **only the first text block** (SDK `content[0]`, MCP `content[0].text`) to the model for the compact JSON view. Web entries have `url`, `title`, optional `page_age` and a `highlights` array of whole passages. An empty array is a link, not evidence for a claim. Use `you-extract` if the source is needed. The text retains continuation guidance and nonempty history, but omits diagnostic scores and internal identifiers. Don't append a second copy from structured content.
 
-- `kind: "web_highlight"` gives a URL, title and highlights. Match a later read using `source_id`. It identifies a URL, not a document version or citation number.
+Use MCP `structuredContent` or SDK `structured_content` for programmatic consumers, including `Harness::stage`. This is the full output schema. Look at `evidence[]`:
+
+- `kind: "web_highlight"` gives a URL, title and the same selected passages joined with blank lines in a single `highlights` string. Match a later read using `source_id`. It identifies a URL, not a document version or citation number.
 - `kind: "knowledge"` gives licensed evidence. Preserve `attribution` and `as_of` when present. Don't turn a provider name into a URL.
 
 Use `next_step` and `next_step_reason` for **this objective**, not as a verdict on the entire user request.

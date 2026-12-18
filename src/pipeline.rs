@@ -859,14 +859,15 @@ pub fn search_reduce(
         }
     }
 
-    struct BranchRawHit {
+    struct BranchRawHit<'a> {
+        raw: &'a Value,
         url: String,
         title: String,
         snippet: String,
         page_age: Option<String>,
     }
 
-    let branch_hits: Vec<(String, Vec<BranchRawHit>)> = batches
+    let branch_hits: Vec<(String, Vec<BranchRawHit<'_>>)> = batches
         .iter()
         .map(|b| {
             let mut out = Vec::new();
@@ -910,6 +911,7 @@ pub fn search_reduce(
                     };
                     out.push(BranchRawHit {
                         url: url.to_string(),
+                        raw: w,
                         title: w["title"].as_str().unwrap_or("").to_string(),
                         snippet: collapse_ws(&raw_sn),
                         page_age: w["page_age"].as_str().map(ToString::to_string),
@@ -923,6 +925,7 @@ pub fn search_reduce(
                     };
                     out.push(BranchRawHit {
                         url: url.to_string(),
+                        raw: n,
                         title: n["title"].as_str().unwrap_or("").to_string(),
                         snippet: collapse_ws(n["description"].as_str().unwrap_or("")),
                         page_age: n["page_age"].as_str().map(ToString::to_string),
@@ -934,18 +937,25 @@ pub fn search_reduce(
         .collect();
 
     let max_len = branch_hits.iter().map(|(_, h)| h.len()).max().unwrap_or(0);
+    let mut passages = crate::passages::Passages::default();
     let mut hit_map: HashMap<String, CandidateWebHit> = HashMap::new();
     for r_idx in 0..max_len {
         let rrf_contrib = 1.0 / (4.0 + r_idx as f64 + 1.0);
         for (b_idx, (q_str, hits)) in branch_hits.iter().enumerate() {
             let Some(h) = hits.get(r_idx) else { continue };
             let u_key = dedupe_url_key(&h.url);
+            passages.add(&u_key, h.raw);
             if let Some(prev) = hit_map.get_mut(&u_key) {
                 prev.rrf_score += rrf_contrib;
                 prev.branch_count += 1;
                 if !prev.matched_branches.contains(&b_idx) {
                     prev.matched_branches.push(b_idx);
                 }
+                if prev.page_age.is_none() {
+                    prev.page_age.clone_from(&h.page_age);
+                }
+                // Only the frozen ranker uses this bounded preview. The caller sees
+                // complete per-branch passages collected before this merge.
                 let probe = truncate_chars(&h.snippet, 80);
                 if !h.snippet.is_empty()
                     && !prev.snippet.contains(&probe)
@@ -1080,8 +1090,8 @@ pub fn search_reduce(
     let mut coverage_score: Option<f64> = None;
     let mut set_shape_prob: Option<f64> = None;
     let mut highlights_sufficient_prob: Option<f64> = None;
-    let next_step: NextStepHint;
-    let next_step_reason: String;
+    let mut next_step: NextStepHint;
+    let mut next_step_reason: String;
     let mut policy_change = None;
     let mut recommended_extract_urls: Vec<String>;
     let used_s1: bool;
@@ -1149,7 +1159,7 @@ pub fn search_reduce(
                 url: h.url.clone(),
                 domain: domain_of_url(&h.url),
                 title: h.title.clone(),
-                highlights: truncate_chars(&h.snippet, 460),
+                highlights: String::new(),
                 page_age: h.page_age.clone(),
                 matched_query: h.query.clone(),
                 branch_hits: None,
@@ -1190,6 +1200,27 @@ pub fn search_reduce(
         }
     }
 
+    let selected = passages.select(&state.intent, &mut evidence);
+    let missing: Vec<_> = evidence
+        .iter()
+        .filter_map(|item| match item {
+            UnifiedEvidenceItem::WebHighlight {
+                url, highlights, ..
+            } if highlights.is_empty() => Some(url),
+            _ => None,
+        })
+        .collect();
+    if !missing.is_empty() {
+        warnings.push("Empty highlights indicate a source link only. Use you-extract for required facts not shown.".into());
+        if missing.len() == evidence.len() && next_step == NextStepHint::Answer {
+            next_step = NextStepHint::Read;
+            next_step_reason =
+                "No whole passages available. Read the relevant source before answering.".into();
+            if recommended_extract_urls.is_empty() {
+                recommended_extract_urls.push(missing[0].clone());
+            }
+        }
+    }
     prune_events.push(PruneTraceEvent {
         stage: "gate2_rank_and_route".to_string(),
         kept: evidence.len(),
@@ -1379,7 +1410,7 @@ pub fn search_reduce(
     meta_map.insert("you/reflex".to_string(), Value::Object(reflex_meta));
 
     let structured_val = serde_json::to_value(&output).unwrap_or(Value::Null);
-    let mut content = vec![serde_json::to_string(&structured_val).unwrap_or_default()];
+    let mut content = vec![crate::passages::caller_text(&structured_val, selected)];
     if let Some(zg) = zero_guidance {
         content.push(zg);
     }

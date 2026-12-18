@@ -22,7 +22,7 @@ pub const YOU_CALIBRATE_TITLE: &str =
 pub const YOU_SEARCH_DESCRIPTION: &str = concat!(
     "Cite supporting URLs beside claims. Run parallel web and knowledge sub-queries in one round and receive a single deduplicated, relevance-ranked `evidence` list scored against your `intent`, plus stateless state (`round`, `turn`, `next_round`, `next_turn`) and routing guidance (`next_step`, `recommended_difficulty_next_round`, `recommended_extract_urls`, and `suggested_exclude_domains`).\n>\n",
     "How to use `you-search` across rounds:\n",
-    "- Always call `you-search` at `round: 1` before answering factual, financial, clinical, legal, or time-sensitive tasks (skip `round: 1` search only when extracting an exact URL from the prompt or a deterministic canonical registry URL).\n",
+    "- Start at `round: 1` when you need external evidence. If the exact source URL is already known, use `you-extract` directly.\n",
     "- On `round: 1`: omit `perceived_difficulty` and issue `3–4` complementary sub-queries covering distinct facets or entities (Round 1 runs at `\"medium\"` breadth, up to `4` parallel sub-queries).\n",
     "- Follow `next_step`: when `answer`, cite returned evidence directly; when `read`, pass `recommended_extract_urls` (each with a focused `document_intent`, plus `round: next_round` and `turn: next_turn`) to `you-extract` in parallel.\n",
     "- On `round >= 2`: pass `round: next_round`, `turn: next_turn`, adopt `recommended_difficulty_next_round` (`\"easy\"` `1–2`, `\"medium\"` `3–4`, or `\"hard\"` `5–12` sub-queries), refine query phrasings, and pass `suggested_exclude_domains` into `exclude_domains` to surface fresh independent sources."
@@ -31,8 +31,8 @@ pub const YOU_SEARCH_DESCRIPTION: &str = concat!(
 pub const YOU_EXTRACT_DESCRIPTION: &str = concat!(
     "Cite supporting URLs beside claims. Fetch focused evidence from 1–6 public webpage or PDF URLs concurrently in a single call, selecting passages for each `document_intent` and returning progress (`round`, `turn`, `next_round`, `next_turn`), `intent_match_score` (`0..1`), `meets_intent`, and an optional recovery `hint` per document.\n>\n",
     "How to use:\n",
-    "- Pass URLs from `recommended_extract_urls`, literal prompt URLs, or deterministic canonical registry URLs (such as `clinicaltrials.gov/study/NCT...`, `law.cornell.edu/ucc/...`, or `sec.gov` EDGAR feeds) together in `requests`.\n",
-    "- Do NOT guess non-canonical deep paths or extract bare domain homepages (`https://example.com/`) to locate subpages — run `you-search` with `site:example.com` first, or follow `results[].hint.suggested_query` when returned.\n",
+    "- Pass known source URLs, including those supplied by the user or returned in `recommended_extract_urls`, together in `requests`.\n",
+    "- Do not guess paths or use a homepage to locate subpages. Search with `site:<domain>` first, or follow `results[].hint.suggested_query` when returned.\n",
     "- Set a specific `document_intent` on each URL stating the exact fact, table, quote, or claim sought."
 );
 

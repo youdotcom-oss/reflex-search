@@ -26,7 +26,7 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 
 The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/9b412dd00652fb7e350e1964292d5e1892350078). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
-**Replacing an existing integration?** Keep the names `you-search` and `you-extract`, replace their definitions with `tools/list`, and remove the old registrations. The inputs and outputs change. Wrap each query in `sub_queries`, pair each URL with a `document_intent`, and read `structuredContent` instead of parsing text. Expose only these two tools for research. `you-calibrate` is optional and intended for offline evaluation.
+**Replacing an existing integration?** Keep the names `you-search` and `you-extract`, replace their definitions with `tools/list`, and remove the old registrations. The inputs and outputs change. Wrap each query in `sub_queries`, pair each URL with a `document_intent`, and read `structuredContent` for host logic. For `you-search`, send only the compact first text block to the caller model: its web `highlights` are an array of whole passages, while the full structured schema retains a string and host metadata. Expose only these two tools for research. `you-calibrate` is optional and intended for offline evaluation.
 
 The optional [you-web skill](skills/you-web/SKILL.md) helps an agent judge evidence and cite sources. Clients can discover it through `skills/list` or read `skill://you-web/SKILL.md` as an MCP resource. Neither skill is required to call the tools.
 

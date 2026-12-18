@@ -136,9 +136,24 @@ fn pro_lists_survive_the_first_search_and_reduction() {
             {"type":"people","title":"Oslo","data":data}
         ]}}),
     };
-    let result = search_reduce(None, *state, &[response])
-        .structured_content
-        .unwrap();
+    let wire = search_reduce(None, *state, &[response]);
+    let text: serde_json::Value = serde_json::from_str(&wire.content[0]).unwrap();
+    let result = wire.structured_content.unwrap();
+    for (i, card) in text["evidence"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(card["kind"], "knowledge");
+        for key in [
+            "data",
+            "type",
+            "attribution",
+            "as_of",
+            "description",
+            "title",
+        ] {
+            assert_eq!(card[key], result["evidence"][i][key]);
+        }
+        assert!(card.get("matched_query").is_none());
+    }
+    assert_eq!(text["evidence"].as_array().unwrap().len(), 3);
     let items = result["evidence"].as_array().unwrap();
     assert_eq!(
         items.len(),

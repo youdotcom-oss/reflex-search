@@ -9,6 +9,7 @@ pub mod ffi;
 pub mod harness;
 pub mod judge;
 pub mod page_cache;
+mod passages;
 pub mod pipeline;
 #[cfg(feature = "runtime")]
 pub mod runtime;

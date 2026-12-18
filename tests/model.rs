@@ -102,11 +102,22 @@ fn model_routes_all_13_default_adapters_and_reduces_with_three_states() {
         let SearchPlanOutcome::Ready { state } = search_plan(Some(&engine), args, ctx) else {
             panic!("not planned")
         };
-        let response:UpstreamSearchBranchResponse=serde_json::from_value(json!({"branch_idx":0,"data":{"results":{"web":[{"url":"https://rust-lang.org/","title":"Rust versions","snippets":["Rust release notes"]}]}}})).unwrap();
+        let fact = "Rust compiler versions: stable release notes.";
+        let response: UpstreamSearchBranchResponse = serde_json::from_value(json!({
+            "branch_idx":0,"data":{"results":{"web":[{
+                "url":"https://rust-lang.org/", "title":"Rust versions",
+                "contents":{"highlights":["Rust release notes. ".repeat(60), fact]}
+            }]}}
+        }))
+        .unwrap();
         reset_s1_stage_stats();
         let result = search_reduce(Some(&engine), *state, &[response]);
         assert!(!result.is_error);
+        let text: serde_json::Value = serde_json::from_str(&result.content[0]).unwrap();
+        assert_eq!(text["evidence"][0]["highlights"], json!([fact]), "{model}");
+        assert!(text.get("adapter_applied").is_none());
         let data = result.structured_content.unwrap();
+        assert_eq!(data["evidence"][0]["highlights"], fact);
         assert_eq!(data["adapter_applied"], model.as_str());
         assert_eq!(take_s1_stage_stats().state_passes, 3, "{model}");
     }
