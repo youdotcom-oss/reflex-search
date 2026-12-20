@@ -153,11 +153,20 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
                     "duplicate extraction"
                 );
                 if caller.is_some() {
-                    let url = crate::page_cache::document_url(d.url.trim());
+                    let url = url::Url::parse(d.url.trim()).context("invalid document URL")?;
                     ensure!(
-                        !url.is_empty()
-                            && *documents.entry(url.to_owned()).or_insert(row.split) == row.split,
-                        "missing document URL or document crosses splits"
+                        matches!(url.scheme(), "https" | "http")
+                            && url.has_host()
+                            && url.username().is_empty()
+                            && url.password().is_none(),
+                        "invalid document URL"
+                    );
+                    let key = crate::search::dedupe_url_key(url.as_str());
+                    let owner = documents.entry(key).or_insert((row.split, group));
+                    ensure!(owner.0 == row.split, "document crosses splits");
+                    ensure!(
+                        owner.1 == group,
+                        "document crosses groups; keep all intents in one group"
                     );
                     rule = Some(crate::judge::ExtractionRule::for_doc(&d));
                 }

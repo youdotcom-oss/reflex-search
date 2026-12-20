@@ -548,10 +548,42 @@ fn lexical_score_with_floor(d: &DocToScore, bare_root_floor: f64) -> DocScore {
     }
 }
 
+fn required_extraction_features(
+    answers: &Value,
+    need_z: bool,
+) -> Result<(f64, Option<Vec<f32>>), &'static str> {
+    let score = answers["score_extract_relevance"]["score"]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or("missing neural extraction score")?;
+    let z = if need_z {
+        let state: Vec<f32> = serde_json::from_value(answers["state_z"]["z"].clone())
+            .map_err(|_| "missing neural adapter features")?;
+        if state.len() != 768 || !state.iter().all(|v| v.is_finite()) {
+            return Err("invalid neural adapter features");
+        }
+        Some(state)
+    } else {
+        None
+    };
+    Ok(((score / 4.).clamp(0., 1.), z))
+}
+#[test]
+fn missing_scores_or_required_states_fail_closed() {
+    assert!(required_extraction_features(&json!({}), false).is_err());
+    let mut answers = json!({"score_extract_relevance":{"score":3.0}});
+    assert!(required_extraction_features(&answers, true).is_err());
+    assert_eq!(
+        required_extraction_features(&answers, false).unwrap().0,
+        0.75
+    );
+    answers["state_z"] = json!({"z":[0.5]});
+    assert!(required_extraction_features(&answers, true).is_err());
+}
 pub fn score_extracted_docs_with_s1(
     engine: Option<&S1Engine>,
     docs: &[DocToScore],
-) -> ExtractScoreOutcome {
+) -> Result<ExtractScoreOutcome, &'static str> {
     score_extracted_docs_with_s1_adapted(engine, docs, None)
 }
 
@@ -576,7 +608,7 @@ pub fn score_extracted_docs_with_s1_adapted(
     engine: Option<&S1Engine>,
     docs: &[DocToScore],
     adapter: Option<&VerifiedReflexAdapter>,
-) -> ExtractScoreOutcome {
+) -> Result<ExtractScoreOutcome, &'static str> {
     let bare_root_floor = adapter
         .and_then(|a| a.policy.bare_root_min_score)
         .unwrap_or(0.65);
@@ -640,17 +672,17 @@ pub fn score_extracted_docs_with_s1_adapted(
     };
 
     let Some(engine) = engine else {
-        return fallback();
+        return Ok(fallback());
     };
     if batch_items.is_empty() {
-        return fallback();
+        return Ok(fallback());
     }
-
     let t0 = Instant::now();
-    let Some(res_items) = run_s1_cpu_batch(engine, &batch_items) else {
-        return fallback();
-    };
-
+    let res_items =
+        run_s1_cpu_batch(engine, &batch_items).ok_or("neural extraction batch failed")?;
+    if res_items.len() != active_indices.len() {
+        return Err("incomplete neural extraction batch");
+    }
     let mut out: Vec<DocScore> = vec![
         DocScore {
             intent_match_score: 0.0,
@@ -659,25 +691,8 @@ pub fn score_extracted_docs_with_s1_adapted(
         docs.len()
     ];
     for (b_idx, &doc_idx) in active_indices.iter().enumerate() {
-        let raw_score = res_items
-            .get(b_idx)
-            .and_then(|v| v.get("answers"))
-            .and_then(|a| a.get("score_extract_relevance"))
-            .and_then(|s| s.get("score"))
-            .and_then(Value::as_f64)
-            .unwrap_or(2.0);
-        let raw_norm_base = (raw_score / 4.0).clamp(0.0, 1.0);
-        let z_vec: Option<Vec<f32>> = res_items
-            .get(b_idx)
-            .and_then(|v| v.get("answers"))
-            .and_then(|a| a.get("state_z"))
-            .and_then(|sz| sz.get("z"))
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_f64().map(|f| f as f32))
-                    .collect()
-            });
+        let (raw_norm_base, z_vec) =
+            required_extraction_features(&res_items[b_idx]["answers"], need_z)?;
         let raw_norm = apply_adapter_prob_shift(
             raw_norm_base,
             z_vec.as_deref(),
@@ -695,12 +710,12 @@ pub fn score_extracted_docs_with_s1_adapted(
         );
     }
 
-    ExtractScoreOutcome {
+    Ok(ExtractScoreOutcome {
         scores: out,
         used_s1: true,
         backend: "rust-cpu",
         s1_latency_ms: t0.elapsed().as_millis() as u64,
-    }
+    })
 }
 
 pub(crate) fn extraction_features(engine: &S1Engine, text: &str) -> Option<(Vec<f32>, f64)> {

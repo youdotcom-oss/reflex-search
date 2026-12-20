@@ -129,8 +129,7 @@ pub struct RuntimeConfig {
     /// Optional default model/preset slug (`REFLEX_ADAPTER_PRESET`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_adapter_preset: Option<String>,
-    /// Default Zero-Data-Retention flag (`REFLEX_ZDR=1` or `YDC_ZDR=1`).
-    pub default_zdr_bypass: bool,
+
     /// Maximum admitted S1 compute stages (`REFLEX_S1_WORKERS`, default `4`).
     pub s1_max_concurrency: usize,
     /// Total permit wait budget before an explicit error (`REFLEX_S1_ACQUIRE_TIMEOUT_MS`,
@@ -176,7 +175,7 @@ impl RuntimeConfig {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             default_adapter_token: env_nonempty("REFLEX_ADAPTER"),
             default_adapter_preset: env_nonempty("REFLEX_ADAPTER_PRESET"),
-            default_zdr_bypass: env_truthy("REFLEX_ZDR") || env_truthy("YDC_ZDR"),
+
             s1_max_concurrency: workers,
             s1_acquire_timeout_ms: acquire_timeout_ms,
         }
@@ -194,7 +193,6 @@ pub struct RuntimeDefaultsPatch {
     pub timeout_ms: Option<u64>,
     pub default_adapter_token: Option<String>,
     pub default_adapter_preset: Option<String>,
-    pub default_zdr_bypass: Option<bool>,
 }
 
 /// Progressive-disclosure per-call authentication.
@@ -253,9 +251,7 @@ pub struct ExecuteContext {
     /// Request-scoped `_meta["you/adapter"]` override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta_adapter: Option<String>,
-    /// Zero-Data-Retention mode (skips shared caches, S1 memos, and upstream `"knowledge"` fan-out).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub zdr_bypass: Option<bool>,
+
     /// Bypass the handle's in-process `PublicPageLru` while keeping `S1Engine` active (for multi-tenant pods).
     pub bypass_page_cache: bool,
     /// Hard upper bound on upstream `/v1/search` calls for this tool invocation (including 0-result retries).
@@ -570,7 +566,6 @@ struct MutableDefaults {
     timeout_ms: u64,
     default_adapter_token: Option<String>,
     default_adapter_preset: Option<String>,
-    default_zdr_bypass: bool,
 }
 
 /// Thread-safe, connection-pooled black-box runtime for `you-search`, `you-extract`, and `you-calibrate`.
@@ -591,6 +586,8 @@ impl ReflexRuntime {
     /// Constructs a [`ReflexRuntime`] from `config` and an optional pre-loaded `S1Engine`.
     pub fn with_engine(config: RuntimeConfig, s1_engine: Option<Arc<S1Engine>>) -> Result<Self> {
         let http_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .pool_idle_timeout(Duration::from_secs(90))
             .pool_max_idle_per_host(32)
             .tcp_keepalive(Duration::from_secs(30))
@@ -609,7 +606,6 @@ impl ReflexRuntime {
             timeout_ms: config.timeout_ms.max(1_000),
             default_adapter_token: config.default_adapter_token,
             default_adapter_preset: config.default_adapter_preset,
-            default_zdr_bypass: config.default_zdr_bypass,
         };
         Ok(Self {
             defaults: Arc::new(RwLock::new(defaults)),
@@ -647,7 +643,7 @@ impl ReflexRuntime {
     ///
     /// ```no_run
     /// use reflex_search::runtime::{ExecuteAuth, ExecuteContext, ExecuteRequest, ReflexRuntime, RuntimeConfig};
-    /// # async fn serve(args: serde_json::Value, key: String, caller: String, zdr: bool) -> anyhow::Result<()> {
+    /// # async fn serve(args: serde_json::Value, key: String, caller: String) -> anyhow::Result<()> {
     /// // Startup: put this in the Rust server's shared application state.
     /// let mut config = RuntimeConfig::from_env();
     /// config.default_api_key = None;
@@ -659,7 +655,6 @@ impl ReflexRuntime {
     /// request.auth = Some(ExecuteAuth::ApiKey(key));
     /// request.context = Some(ExecuteContext {
     ///     caller_model: Some(caller),
-    ///     zdr_bypass: zdr.then_some(true),
     ///     bypass_page_cache: true,
     ///     ..Default::default()
     /// });
@@ -758,9 +753,6 @@ impl ReflexRuntime {
             let trimmed = preset.trim().to_string();
             guard.default_adapter_preset = (!trimmed.is_empty()).then_some(trimmed);
         }
-        if let Some(zdr) = patch.default_zdr_bypass {
-            guard.default_zdr_bypass = zdr;
-        }
     }
 
     /// Whether a nonblank default API key is configured, without exposing it to the host.
@@ -794,12 +786,11 @@ impl ReflexRuntime {
     /// The permit is held ONLY around a compute stage that runs the encoder, never across the HTTP
     /// fan-out. `s1_engine::sched` already bounds in-flight forward passes process-wide, so this
     /// semaphore is an admission/overload valve, not the CPU guard.
-    async fn acquire_s1_compute_permit(
+    pub(crate) async fn acquire_s1_compute_permit(
         &self,
-        skip_compute: bool,
         queued: &mut Duration,
     ) -> Result<Option<OwnedSemaphorePermit>, &'static str> {
-        if skip_compute || self.s1_engine.is_none() {
+        if self.s1_engine.is_none() {
             return Ok(None);
         }
         // Always take a free permit first, regardless of remaining budget (zero cost).
@@ -827,13 +818,8 @@ impl ReflexRuntime {
         &self,
         defaults: &MutableDefaults,
         ctx: Option<&ExecuteContext>,
-    ) -> (PlanContext, bool, bool, bool) {
-        let effective_zdr = ctx
-            .and_then(|c| c.zdr_bypass)
-            .unwrap_or(defaults.default_zdr_bypass)
-            || env_truthy("REFLEX_ZDR")
-            || env_truthy("YDC_ZDR");
-        let bypass_page_cache = effective_zdr || ctx.is_some_and(|c| c.bypass_page_cache);
+    ) -> (PlanContext, bool, bool) {
+        let bypass_page_cache = ctx.is_some_and(|c| c.bypass_page_cache);
         let debug_exchanges = ctx.is_some_and(|c| c.debug_exchanges);
         let plan_ctx = PlanContext {
             search_overrides: ctx.map(|c| c.search_overrides.clone()).unwrap_or_default(),
@@ -845,11 +831,11 @@ impl ReflexRuntime {
                 .and_then(|c| c.adapter_preset.clone())
                 .or_else(|| defaults.default_adapter_preset.clone()),
             meta_adapter: ctx.and_then(|c| c.meta_adapter.clone()),
-            zdr_bypass: effective_zdr,
+
             max_branches: ctx.and_then(|c| c.max_branches),
             artifact_cal: self.artifact_cal.clone(),
         };
-        (plan_ctx, effective_zdr, bypass_page_cache, debug_exchanges)
+        (plan_ctx, bypass_page_cache, debug_exchanges)
     }
 
     fn resolve_headers(
@@ -974,7 +960,7 @@ impl ReflexRuntime {
             .unwrap_or(defaults.timeout_ms)
             .max(1_000);
 
-        let (mut plan_ctx, _, _, debug_exchanges) =
+        let (mut plan_ctx, _, debug_exchanges) =
             self.resolve_plan_context(&defaults, req.context.as_ref());
         if let Some(ExecuteAuth::Detailed { headers, .. }) = &req.auth
             && let Err(msg) = plan_ctx.search_overrides.apply_headers(headers)
@@ -1000,7 +986,10 @@ impl ReflexRuntime {
             }
         };
 
-        // The planner already applied privacy settings and reserved the optional retry.
+        let mut budget = SearchBudget {
+            remaining: state.context.max_branches.unwrap_or(usize::MAX),
+            ..Default::default()
+        };
         let [branch] = state.branches.as_slice() else {
             return ExecuteResponse::simple_error("Error: expected a single search plan", None);
         };
@@ -1019,7 +1008,9 @@ impl ReflexRuntime {
         };
         for body in std::iter::once(&branch.primary_body).chain(branch.relaxed_fallback_body.iter())
         {
-            response.calls_made += 1;
+            if budget.remaining == 0 {
+                break;
+            }
             match send_search_post(
                 &self.http_client,
                 &search_url,
@@ -1027,18 +1018,21 @@ impl ReflexRuntime {
                 body,
                 timeout_ms,
                 exchange_sink.as_ref(),
+                &mut budget,
             )
             .await
             {
-                Ok((data, billed)) => {
+                Ok(mut data) => {
                     answered_searches += 1;
-                    response.used_relaxed_retry = response.calls_made == 2;
+                    response.used_relaxed_retry = answered_searches == 2;
+                    if body.get("knowledge").is_none()
+                        && let Some(results) =
+                            data.get_mut("results").and_then(Value::as_object_mut)
+                    {
+                        results.remove("knowledge");
+                    }
                     response.executed_query = body["query"].as_str().map(str::to_owned);
-                    response.billed = if response.used_relaxed_retry {
-                        merge_billed_usage(&[response.billed, billed])
-                    } else {
-                        billed
-                    };
+
                     response.data = data;
                     if count_search_hits(&response.data) > 0 {
                         break;
@@ -1055,18 +1049,18 @@ impl ReflexRuntime {
                 }
             }
         }
-        let searches_used = response.calls_made;
+        let searches_used = budget.sent;
+        response.calls_made = searches_used;
+        response.billed = budget.billed.clone();
         let reduced =
             tokio::task::spawn_blocking(move || search_reduce(None, state, &[response])).await;
-        let wire = match reduced {
-            Ok(w) => w,
-            Err(e) => {
-                return ExecuteResponse::simple_error(
-                    format!("Error: search_reduce worker panicked: {e}"),
-                    None,
-                );
-            }
-        };
+        let wire = reduced.unwrap_or_else(|e| {
+            billed_error(
+                "search",
+                format!("Error: search_reduce worker panicked: {e}"),
+                budget.billed,
+            )
+        });
 
         let citations = wire
             .structured_content
@@ -1119,13 +1113,11 @@ impl ReflexRuntime {
             .unwrap_or(defaults.timeout_ms)
             .max(1_000);
 
-        let (plan_ctx, effective_zdr, bypass_page_cache, debug_exchanges) =
+        let (plan_ctx, bypass_page_cache, debug_exchanges) =
             self.resolve_plan_context(&defaults, req.context.as_ref());
 
         let mut queued = Duration::ZERO;
-        // extract_plan runs no S1 encoder (its only engine use is the adapter calibration lookup),
-        // so it takes no admission permit and never waits. The cache lock here covers cache reads
-        // only (quick); S1 scoring in extract_reduce runs without the lock held.
+        // Cached windows are selected before serialization. Only reduction runs the encoder.
         let active_s1 = self.s1_engine.clone();
         let raw_args = req.args;
         let plan_out = if bypass_page_cache {
@@ -1170,13 +1162,13 @@ impl ReflexRuntime {
                         slot_idx: slot.slot_idx,
                         raw_json: None,
                         billed: None,
-                        upstream_zdr: false,
                         http_status_error: None,
                         transport_error: Some("Missing primary extract body".to_string()),
                     };
                 };
 
                 sent_counter.fetch_add(1, Ordering::Relaxed);
+                let mut billed = None;
                 let mut attempt = send_extract_post(
                     &client,
                     &url,
@@ -1184,13 +1176,9 @@ impl ReflexRuntime {
                     &p_body,
                     timeout_ms,
                     ex_sink.as_deref(),
+                    &mut billed,
                 )
                 .await;
-
-                let mut first_billed: Option<Value> = match &attempt {
-                    ExtractAttempt::Ok { billed, .. } => billed.clone(),
-                    _ => None,
-                };
                 let mut any_2xx = matches!(&attempt, ExtractAttempt::Ok { .. });
 
                 let cache_miss = match &attempt {
@@ -1201,60 +1189,32 @@ impl ReflexRuntime {
                     _ => false,
                 };
 
-                if slot.prefer_upstream_cache
-                    && cache_miss
-                    && let Some(b_body) = slot.blend_fallback_body
-                {
-                    sent_counter.fetch_add(1, Ordering::Relaxed);
-                    let second = send_extract_post(
-                        &client,
-                        &url,
-                        &hdrs,
-                        &b_body,
-                        timeout_ms,
-                        ex_sink.as_deref(),
-                    )
-                    .await;
-                    if matches!(&second, ExtractAttempt::Ok { .. }) {
-                        any_2xx = true;
-                    }
-                    if let ExtractAttempt::Ok {
-                        raw_json,
-                        billed: b2,
-                        upstream_zdr,
-                    } = second
-                    {
-                        let merged = merge_billed_usage(&[first_billed.take(), b2]);
-                        attempt = ExtractAttempt::Ok {
-                            raw_json,
-                            billed: merged,
-                            upstream_zdr,
-                        };
-                    } else {
-                        attempt = second;
-                    }
+                let fallback = if slot.prefer_upstream_cache && cache_miss {
+                    slot.blend_fallback_body
                 } else if matches!(
                     &attempt,
                     ExtractAttempt::Status {
                         code: 408 | 502 | 504,
                         ..
                     } | ExtractAttempt::Transport(_, true)
-                ) && let Some(c_body) = slot.timeout_cache_fallback_body
-                {
+                ) {
+                    slot.timeout_cache_fallback_body
+                } else {
+                    None
+                };
+                if let Some(body) = fallback {
                     sent_counter.fetch_add(1, Ordering::Relaxed);
-                    let second = send_extract_post(
+                    attempt = send_extract_post(
                         &client,
                         &url,
                         &hdrs,
-                        &c_body,
+                        &body,
                         timeout_ms,
                         ex_sink.as_deref(),
+                        &mut billed,
                     )
                     .await;
-                    if matches!(&second, ExtractAttempt::Ok { .. }) {
-                        any_2xx = true;
-                    }
-                    attempt = second;
+                    any_2xx |= matches!(&attempt, ExtractAttempt::Ok { .. });
                 }
 
                 // Single-count per requested URL slot, including retries.
@@ -1263,15 +1223,10 @@ impl ReflexRuntime {
                 }
 
                 match attempt {
-                    ExtractAttempt::Ok {
-                        raw_json,
-                        billed,
-                        upstream_zdr,
-                    } => UpstreamExtractSlotResponse {
+                    ExtractAttempt::Ok { raw_json } => UpstreamExtractSlotResponse {
                         slot_idx: slot.slot_idx,
                         raw_json: Some(raw_json),
                         billed,
-                        upstream_zdr,
                         http_status_error: None,
                         transport_error: None,
                     },
@@ -1285,8 +1240,7 @@ impl ReflexRuntime {
                         UpstreamExtractSlotResponse {
                             slot_idx: slot.slot_idx,
                             raw_json: None,
-                            billed: first_billed,
-                            upstream_zdr: false,
+                            billed,
                             http_status_error: Some(code),
                             transport_error: None,
                         }
@@ -1294,8 +1248,7 @@ impl ReflexRuntime {
                     ExtractAttempt::Transport(msg, _) => UpstreamExtractSlotResponse {
                         slot_idx: slot.slot_idx,
                         raw_json: None,
-                        billed: first_billed,
-                        upstream_zdr: false,
+                        billed,
                         http_status_error: None,
                         transport_error: Some(msg),
                     },
@@ -1310,14 +1263,22 @@ impl ReflexRuntime {
             }
         }
 
-        let reduce_permit = match self
-            .acquire_s1_compute_permit(effective_zdr, &mut queued)
-            .await
-        {
+        let billed = merge_billed_usage(
+            &responses
+                .iter()
+                .map(|r| r.billed.clone())
+                .collect::<Vec<_>>(),
+        );
+        let reduce_permit = match self.acquire_s1_compute_permit(&mut queued).await {
             Ok(permit) => permit,
             Err(reason) => {
-                let mut r = ExecuteResponse::simple_error(
-                    format!("Error: {reason} during extract reduction."),
+                let mut r = ExecuteResponse::from_wire(
+                    billed_error(
+                        "extract",
+                        format!("Error: {reason} during extract reduction."),
+                        billed,
+                    ),
+                    ExecuteTelemetry::default(),
                     None,
                 );
                 r.telemetry.s1_degraded_concurrency = true;
@@ -1363,15 +1324,13 @@ impl ReflexRuntime {
         .await;
         let s1_reduce_perf = reduce_perf_slot.lock().expect("reduce perf lock").take();
 
-        let mut wire = match reduced {
-            Ok(w) => w,
-            Err(e) => {
-                return ExecuteResponse::simple_error(
-                    format!("Error: extract_reduce worker panicked: {e}"),
-                    None,
-                );
-            }
-        };
+        let mut wire = reduced.unwrap_or_else(|e| {
+            billed_error(
+                "extract",
+                format!("Error: extract_reduce worker panicked: {e}"),
+                billed,
+            )
+        });
 
         let citations = wire
             .structured_content
@@ -1409,9 +1368,33 @@ impl ReflexRuntime {
     /// Executes `you-calibrate` in-memory on the worker pool (`0` upstream network calls).
     pub async fn calibrate(&self, raw_args: Value) -> ExecuteResponse {
         let eng = self.s1_engine.clone();
-        let res = tokio::task::spawn_blocking(move || calibrate(eng.as_deref(), raw_args)).await;
+        let mut queued = Duration::ZERO;
+        let permit = match self.acquire_s1_compute_permit(&mut queued).await {
+            Ok(p) => p,
+            Err(reason) => {
+                let mut e = ExecuteResponse::simple_error(
+                    format!("Error: {reason} during calibration."),
+                    None,
+                );
+                e.telemetry.s1_degraded_concurrency = true;
+                e.telemetry.s1_queue_ms = queued.as_millis() as u64;
+                return e;
+            }
+        };
+        let res = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            calibrate(eng.as_deref(), raw_args)
+        })
+        .await;
         match res {
-            Ok(wire) => ExecuteResponse::from_wire(wire, ExecuteTelemetry::default(), None),
+            Ok(wire) => ExecuteResponse::from_wire(
+                wire,
+                ExecuteTelemetry {
+                    s1_queue_ms: queued.as_millis() as u64,
+                    ..Default::default()
+                },
+                None,
+            ),
             Err(e) => ExecuteResponse::simple_error(
                 format!("Error: you-calibrate worker panicked: {e}"),
                 None,
@@ -1482,6 +1465,20 @@ enum SearchPostErr {
     Recoverable(String),
 }
 
+fn billed_error(sku: &str, message: String, billed: Option<Value>) -> ToolWireResponse {
+    let mut wire = ToolWireResponse::error(message);
+    wire.meta = Some(Map::from_iter([(
+        "you/usage".into(),
+        crate::usage::build_you_usage_meta(sku, 0, None, None, None, billed),
+    )]));
+    wire
+}
+#[derive(Default)]
+struct SearchBudget {
+    remaining: usize,
+    sent: usize,
+    billed: Option<Value>,
+}
 async fn send_search_post(
     client: &reqwest::Client,
     url: &str,
@@ -1489,11 +1486,14 @@ async fn send_search_post(
     body: &Value,
     timeout_ms: u64,
     exchanges: Option<&Mutex<Vec<DebugHttpExchange>>>,
-) -> std::result::Result<(Value, Option<Value>), SearchPostErr> {
+    budget: &mut SearchBudget,
+) -> std::result::Result<Value, SearchPostErr> {
     let mut resp_opt = None;
     let mut started = Instant::now();
     for attempt in 0..3u64 {
         started = Instant::now();
+        budget.remaining -= 1;
+        budget.sent += 1;
         let send_res = client
             .post(url)
             .headers(headers.clone())
@@ -1504,7 +1504,21 @@ async fn send_search_post(
         match send_res {
             Ok(r) => {
                 let code = r.status().as_u16();
-                if (code == 429 || code >= 502) && attempt < 2 {
+                if let Some(charge) = parse_billed_usage_header(
+                    r.headers().get("x-ydc-usage").and_then(|v| v.to_str().ok()),
+                ) {
+                    budget.billed = merge_billed_usage(&[budget.billed.take(), Some(charge)]);
+                }
+                if (code == 429 || code >= 502) && attempt < 2 && budget.remaining > 0 {
+                    record_exchange(
+                        exchanges,
+                        "search",
+                        body,
+                        Some(code),
+                        None,
+                        None,
+                        started.elapsed().as_secs_f64() * 1000.,
+                    );
                     tokio::time::sleep(Duration::from_millis(750 * (attempt + 1))).await;
                     continue;
                 }
@@ -1534,12 +1548,6 @@ async fn send_search_post(
         .get("www-authenticate")
         .and_then(|h| h.to_str().ok())
         .map(ToString::to_string);
-    let usage_hdr = resp
-        .headers()
-        .get("x-ydc-usage")
-        .and_then(|h| h.to_str().ok())
-        .map(ToString::to_string);
-
     if !resp.status().is_success() {
         let raw_err = resp.text().await.unwrap_or_default();
         let dur = started.elapsed().as_secs_f64() * 1000.0;
@@ -1586,7 +1594,6 @@ async fn send_search_post(
         };
     }
 
-    let billed = parse_billed_usage_header(usage_hdr.as_deref());
     match resp.json::<Value>().await {
         Ok(data) => {
             let dur = started.elapsed().as_secs_f64() * 1000.0;
@@ -1599,7 +1606,7 @@ async fn send_search_post(
                 None,
                 dur,
             );
-            Ok((data, billed))
+            Ok(data)
         }
         Err(e) => {
             let dur = started.elapsed().as_secs_f64() * 1000.0;
@@ -1621,8 +1628,6 @@ async fn send_search_post(
 enum ExtractAttempt {
     Ok {
         raw_json: Value,
-        billed: Option<Value>,
-        upstream_zdr: bool,
     },
     Status {
         code: u16,
@@ -1638,6 +1643,7 @@ async fn send_extract_post(
     body: &Value,
     timeout_ms: u64,
     exchanges: Option<&Mutex<Vec<DebugHttpExchange>>>,
+    billed: &mut Option<Value>,
 ) -> ExtractAttempt {
     let mut resp_opt = None;
     let mut started = Instant::now();
@@ -1653,7 +1659,21 @@ async fn send_extract_post(
         {
             Ok(r) => {
                 let c = r.status().as_u16();
-                if (c == 429 || c >= 502) && attempt < 2 {
+                if let Some(charge) = parse_billed_usage_header(
+                    r.headers().get("x-ydc-usage").and_then(|v| v.to_str().ok()),
+                ) {
+                    *billed = merge_billed_usage(&[billed.take(), Some(charge)]);
+                }
+                if (c == 429 || c >= 502) && attempt < 2 && body["extraction_source"] != "fetch" {
+                    record_exchange(
+                        exchanges,
+                        "extract",
+                        body,
+                        Some(c),
+                        None,
+                        None,
+                        started.elapsed().as_secs_f64() * 1000.,
+                    );
                     tokio::time::sleep(Duration::from_millis(750 * (attempt + 1))).await;
                     continue;
                 }
@@ -1684,16 +1704,6 @@ async fn send_extract_post(
         .get("www-authenticate")
         .and_then(|h| h.to_str().ok())
         .map(ToString::to_string);
-    let usage_hdr = resp
-        .headers()
-        .get("x-ydc-usage")
-        .and_then(|h| h.to_str().ok())
-        .map(ToString::to_string);
-    let upstream_zdr = resp
-        .headers()
-        .get("x-ydc-zdr")
-        .and_then(|h| h.to_str().ok())
-        .is_some_and(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"));
 
     if !resp.status().is_success() {
         let raw_err = resp.text().await.unwrap_or_default();
@@ -1718,7 +1728,6 @@ async fn send_extract_post(
         return ExtractAttempt::Status { code, detail };
     }
 
-    let billed = parse_billed_usage_header(usage_hdr.as_deref());
     match resp.json::<Value>().await {
         Ok(raw_json) => {
             let dur = started.elapsed().as_secs_f64() * 1000.0;
@@ -1731,11 +1740,7 @@ async fn send_extract_post(
                 None,
                 dur,
             );
-            ExtractAttempt::Ok {
-                raw_json,
-                billed,
-                upstream_zdr,
-            }
+            ExtractAttempt::Ok { raw_json }
         }
         Err(e) => {
             let dur = started.elapsed().as_secs_f64() * 1000.0;
@@ -1880,9 +1885,7 @@ fn extract_search_citations(structured: &Value) -> Vec<CitationItem> {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                if title.is_empty() && desc.is_empty() {
-                    continue;
-                }
+
                 let attr = item
                     .get("attribution")
                     .and_then(Value::as_array)

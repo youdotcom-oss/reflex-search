@@ -1079,7 +1079,7 @@ pub fn list_reflex_adapter_resources() -> Vec<AdapterResourceDescriptor> {
         uri: "reflex://adapters/catalog".to_string(),
         name: "reflex-adapters-catalog".to_string(),
         title: "Reflex Per-Model Adapter Catalog".to_string(),
-        description: "Index of pre-calibrated ~3-5 KB stateless ZDR adapters for Reflex callers."
+        description: "Index of pre-calibrated ~3-5 KB stateless adapters for Reflex callers."
             .to_string(),
         mime_type: "application/json",
     });

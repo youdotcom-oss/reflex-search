@@ -20,6 +20,10 @@ name = "reflex_search"
 crate-type = ["rlib", "cdylib"]
 path = "src/lib.rs"
 
+[[test]]
+name = "s1_admission_spec"
+required-features = ["runtime", "test-hooks"]
+
 [features]
 default = ["runtime"]
 runtime = ["dep:reqwest", "dep:tokio"]

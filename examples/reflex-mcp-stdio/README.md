@@ -65,7 +65,7 @@ Optional environment variables:
 - `REFLEX_ADAPTER_PRESET`: model slug (e.g., `"glm-5.4"`, `"qwen3.8-flash"`, `"identity"`)
 - `REFLEX_ADAPTER`: signed `rxa1.*` adapter token from `you-calibrate`
 - `REFLEX_ADAPTER_HMAC_SECRET`: private HMAC key for production multi-tenant deployments
-- `YDC_ZDR`: `"1"` to bypass shared page caching and knowledge fan-out. Configure service-side retention separately.
+
 - `S1_ARTIFACT_DIR`: custom path to a `youdotcom/reflex-search` checkpoint directory
 
 ---

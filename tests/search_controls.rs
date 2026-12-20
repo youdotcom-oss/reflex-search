@@ -51,14 +51,12 @@ fn reject_invalid_effective_settings_before_dispatch() {
 }
 
 #[test]
-fn privacy_wins_over_pro_on_primary_and_retry() {
-    let ctx = serde_json::from_value(
-        json!({"zdr_bypass":true,"search_overrides":{"knowledge":{"mode":"pro","count":2}}}),
-    )
-    .unwrap();
+fn host_off_wins_over_pro_on_primary_and_retry() {
+    let ctx =
+        serde_json::from_value(json!({"search_overrides":{"knowledge":{"mode":"off"}}})).unwrap();
     let SearchPlanOutcome::Ready { state } = search_plan(
         None,
-        json!({"intent":"Find records","query":"\"example\" jobs"}),
+        json!({"intent":"Find records","query":"\"example\" jobs","knowledge":{"mode":"pro"}}),
         ctx,
     ) else {
         panic!()

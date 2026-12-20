@@ -94,7 +94,7 @@ Defaults are highlights, five results and standard knowledge. Put per-query cont
 }
 ```
 
-Pro adds people and company lists when available. Read `data.rows`, `data.total_rows` and `data.truncated`. `knowledge.count` limits rows per list, not web hits. Use `knowledge.mode` of `standard`, `pro` or `off`. In the local runtime `YDC_ZDR=1` suppresses upstream knowledge even if Pro is requested and bypasses shared page caching. Configure remote retention with the provider separately.
+Pro adds people and company lists when available. Read `data.rows`, `data.total_rows` and `data.truncated`. `knowledge.count` limits rows per list, not web hits. Use `knowledge.mode` of `standard`, `pro` or `off`. Configure remote retention with the provider separately.
 
 Discover supported settings at `tools/list` → `you-search` → `_meta["com.you.com/search"].schema`. Embedded hosts use `context.search_overrides`. Trusted `X-Search-*` headers take precedence over host metadata or context, then model values. Validate customer policy **before** passing overrides. Never forward arbitrary user headers. Keep `language`, `country`, `include_domains` and `boost_domains` out of model arguments. Query operators are not access controls.
 

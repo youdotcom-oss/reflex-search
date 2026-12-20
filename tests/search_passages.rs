@@ -4,6 +4,33 @@ use reflex_search::pipeline::{
 };
 use serde_json::{Value, json};
 
+#[test]
+fn distinct_case_sensitive_urls_and_routes_never_share_passages() {
+    let rows = [
+        ("?q=A", "Uppercase example facts."),
+        ("?q=a", "Lowercase example facts."),
+        ("#/one", "First route evidence."),
+        ("#/two", "Second route evidence."),
+        ("#section", "Section evidence."),
+        ("#more", "More evidence."),
+    ];
+    let result=search(rows.iter().map(|(suffix,passage)| json!([{"url":format!("https://example.org/path{suffix}"),"title":"Example","contents":{"highlights":[passage]}}])).collect());
+    let value = result.structured_content.unwrap();
+    let evidence = value["evidence"].as_array().unwrap();
+    assert_eq!(evidence.len(), 5);
+    assert_eq!(
+        evidence
+            .iter()
+            .map(|e| e["source_id"].as_str().unwrap())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        5
+    );
+    for (i, item) in evidence.iter().enumerate().take(4) {
+        assert_eq!(item["highlights"], rows[i].1);
+    }
+}
+
 fn search(web: Vec<Value>) -> ToolWireResponse {
     search_for("Aster northern depot identifier", web)
 }

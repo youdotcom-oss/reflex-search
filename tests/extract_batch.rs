@@ -69,7 +69,7 @@ fn a_failed_fetch_reports_each_intent_without_polluting_the_cache() {
         slot_idx: 0,
         raw_json: None,
         billed: None,
-        upstream_zdr: false,
+
         http_status_error: Some(503),
         transport_error: None,
     };
@@ -107,7 +107,7 @@ fn shared_response_is_billed_once_and_windowed_per_intent() {
             json!({"url":"https://example.org/guide", "contents":{"full_page":{"markdown":body}}}),
         ),
         billed: Some(json!({"usage":[{"sku":"extract_page","count":1}]})),
-        upstream_zdr: true,
+
         http_status_error: None,
         transport_error: None,
     };
@@ -128,7 +128,7 @@ fn shared_response_is_billed_once_and_windowed_per_intent() {
     assert_ne!(results[0]["markdown"], results[1]["markdown"]);
     assert_eq!(
         plan(&mut cache, requests).cache_hits,
-        0,
-        "upstream ZDR forbids persistence"
+        2,
+        "both anchors resolve to the cached source"
     );
 }

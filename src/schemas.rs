@@ -363,6 +363,9 @@ pub struct FanoutExtractedDocument {
 /// Output schema for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FanoutExtractOutput {
+    /// Adapter resolution warnings, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
     /// Total URLs requested in this batch (`1..6`).
     pub documents_requested: usize,
     /// Count of extracted documents with `meets_intent === true`.

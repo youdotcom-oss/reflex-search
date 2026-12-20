@@ -221,7 +221,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         client_info: "test-suite/0.5.0".to_string(),
         default_adapter_token: None,
         default_adapter_preset: None,
-        default_zdr_bypass: false,
+
         ..Default::default()
     };
     let runtime = ReflexRuntime::with_engine(config.clone(), None).unwrap();

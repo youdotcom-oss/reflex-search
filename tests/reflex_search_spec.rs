@@ -162,7 +162,7 @@ fn projects_all_four_wire_formats_with_complete_input_and_output_descriptions() 
 }
 
 #[test]
-fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
+fn sans_io_search_plan_and_reduce_enforce_budgets_and_model_adapters() {
     // Budget exhausted check
     let exhausted = search_plan(
         None,
@@ -207,7 +207,7 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
         }),
         PlanContext {
             adapter_token: Some(ceil_tok),
-            zdr_bypass: true,
+            search_overrides: serde_json::from_value(json!({"knowledge":{"mode":"off"}})).unwrap(),
             ..PlanContext::default()
         },
     );
@@ -360,7 +360,7 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
                     "contents": { "full_page": { "markdown": "## Segment Revenue\nData Center revenue was $115,186 million in FY2025." } }
                 })),
                 billed: None,
-                upstream_zdr: false,
+
                 http_status_error: None,
                 transport_error: None,
             },
@@ -372,7 +372,7 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
                     "contents": { "full_page": { "markdown": "Welcome! Home | About | Pricing | Contact Us" } }
                 })),
                 billed: None,
-                upstream_zdr: false,
+
                 http_status_error: None,
                 transport_error: None,
             },
@@ -584,6 +584,62 @@ fn model_catalog_identity_and_active_routes() {
 }
 
 #[test]
+fn serialized_cache_hit_preserves_table_window_and_score() {
+    let Some(dir) = cached_model_artifact_dir() else {
+        return;
+    };
+    let engine = S1Engine::load(&dir).unwrap();
+    let mut cache = PublicPageLru::default();
+    let url = "https://example.org/table";
+    let args = json!({"requests":[{"url":url,"document_intent":"Which depot code is assigned to Aster 245?"}]});
+    let mut table = String::from("| Name | Depot code |\n| --- | --- |\n");
+    for i in 0..500 {
+        table.push_str(&format!("| Aster {i} | ZV{} |\n", i + 500));
+    }
+    let reply = UpstreamExtractSlotResponse {
+        slot_idx: 0,
+        raw_json: Some(json!({"url":url,"contents":{"full_page":{"markdown":table}}})),
+        billed: None,
+        http_status_error: None,
+        transport_error: None,
+    };
+    let mut previous = None;
+    for hits in [0, 1] {
+        let ExtractPlanOutcome::Ready { state } = extract_plan(
+            Some(&engine),
+            &mut cache,
+            args.clone(),
+            PlanContext::default(),
+        ) else {
+            panic!()
+        };
+        assert_eq!(state.cache_hits, hits);
+        let state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        let out = reflex_search::pipeline::extract_reduce(
+            Some(&engine),
+            &mut cache,
+            state,
+            if hits == 0 {
+                std::slice::from_ref(&reply)
+            } else {
+                &[]
+            },
+        );
+        let current = out.structured_content.unwrap();
+        assert!(
+            current["results"][0]["markdown"]
+                .as_str()
+                .unwrap()
+                .contains("ZV745")
+        );
+        if let Some(cold) = previous {
+            assert_eq!(current, cold);
+        }
+        previous = Some(current);
+    }
+}
+
+#[test]
 fn model_rejects_inferred_labels_and_preserves_extraction_recovery() {
     let Some(dir) = cached_model_artifact_dir() else {
         return;
@@ -629,7 +685,7 @@ fn model_rejects_inferred_labels_and_preserves_extraction_recovery() {
                 }
             })),
             billed: None,
-            upstream_zdr: false,
+
             http_status_error: None,
             transport_error: None,
         }],
@@ -1095,7 +1151,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         timeout_ms: 10_000,
         default_adapter_token: None,
         default_adapter_preset: None,
-        default_zdr_bypass: false,
+
         s1_max_concurrency: 2,
         s1_acquire_timeout_ms: 2_000,
     };
@@ -1162,7 +1218,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         timeout_ms: 10_000,
         default_adapter_token: None,
         default_adapter_preset: None,
-        default_zdr_bypass: false,
+
         s1_max_concurrency: 2,
         s1_acquire_timeout_ms: 2_000,
     })
@@ -1424,7 +1480,6 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
         timeout_ms: 15_000,
         default_adapter_token: None,
         default_adapter_preset: None,
-        default_zdr_bypass: false,
         s1_max_concurrency: DEFAULT_S1_MAX_CONCURRENCY,
         // Generous bounded wait so the harness's other S1-heavy test binaries (run in parallel by
         // `cargo test`) cannot saturate the CPU past the wait. Production default is

@@ -14,20 +14,7 @@ use std::sync::{OnceLock, RwLock};
 const MAX_GLOBAL_STATE_MEMO: usize = 1024;
 const MAX_GLOBAL_PROMPT_MEMO: usize = 2048;
 
-fn is_zdr_env() -> bool {
-    matches!(
-        std::env::var("REFLEX_ZDR").as_deref(),
-        Ok("1" | "true" | "TRUE")
-    ) || matches!(
-        std::env::var("YDC_ZDR").as_deref(),
-        Ok("1" | "true" | "TRUE")
-    )
-}
-
 fn memoize_enabled() -> bool {
-    if is_zdr_env() {
-        return false;
-    }
     std::env::var("S1_MEMOIZE_STATES").as_deref() == Ok("1")
 }
 

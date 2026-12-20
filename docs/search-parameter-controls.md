@@ -86,7 +86,7 @@ These fields appear in the override schema, not the model's input schema.
 2. **Embedded SDK:** Set `ExecuteContext.search_overrides` in Rust or `context.search_overrides` in a C ABI execution request. Use the same object as the value of `com.you.com/search`.
 3. **HTTP integration:** If supported by the service, pass trusted `X-Search-*` headers through `ExecuteAuth::Detailed.headers` (`auth.headers` in JSON). Use comma-separated domain names in headers and arrays in JSON. Stdio has no HTTP headers.
 
-**Trusted HTTP headers win over MCP metadata or SDK context, then model arguments, then defaults.** ZDR suppresses knowledge even when the host requests Pro.
+**Trusted HTTP headers win over MCP metadata or SDK context, then model arguments, then defaults.**
 
 ## Avoid common integration mistakes
 

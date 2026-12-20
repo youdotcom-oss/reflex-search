@@ -39,13 +39,13 @@ fn verifies_model_sha256_and_executes_extract_scoring_on_cpu() {
             document_intent: "Switzerland 2022 annual average CPI inflation rate".to_string(),
         },
     ];
-    let ext_s1 = score_extracted_docs_with_s1(Some(&engine), &docs);
+    let ext_s1 = score_extracted_docs_with_s1(Some(&engine), &docs).unwrap();
     assert!(ext_s1.used_s1);
     assert!(ext_s1.scores[0].meets_intent);
     assert!(!ext_s1.scores[1].meets_intent);
     assert!(ext_s1.scores[0].intent_match_score > ext_s1.scores[1].intent_match_score);
 
-    let ext_lex = score_extracted_docs_with_s1(None, &docs);
+    let ext_lex = score_extracted_docs_with_s1(None, &docs).unwrap();
     assert!(!ext_lex.used_s1);
     assert!(ext_lex.scores[0].meets_intent);
     assert!(!ext_lex.scores[1].meets_intent);

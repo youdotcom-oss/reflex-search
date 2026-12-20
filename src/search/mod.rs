@@ -45,12 +45,7 @@ pub fn hash_normalized_query_key(key: &str) -> String {
 
 pub(crate) fn source_id(raw: &str) -> String {
     use sha2::{Digest, Sha256};
-    // Preserve case-sensitive paths and queries; retrieval deduplication is more aggressive.
-    let mut url = Url::parse(raw.trim()).ok();
-    if let Some(u) = &mut url {
-        u.set_fragment(None);
-    }
-    let digest = Sha256::digest(url.as_ref().map_or(raw.trim(), Url::as_str).as_bytes());
+    let digest = Sha256::digest(dedupe_url_key(raw).as_bytes());
     format!(
         "src_{:032x}",
         u128::from_be_bytes(digest[..16].try_into().unwrap())
@@ -68,35 +63,10 @@ pub fn domain_of_url(raw: &str) -> String {
 }
 
 pub fn dedupe_url_key(raw_url: &str) -> String {
-    static JSESS_RE: OnceLock<Regex> = OnceLock::new();
-    let re = JSESS_RE.get_or_init(|| {
-        Regex::new(r"(?i);[a-z0-9_=-]+![^/?#]*|;jsessionid[^/?#]*").expect("valid regex")
-    });
-    if let Ok(u) = Url::parse(raw_url.trim()) {
-        let host = u.host_str().unwrap_or("").to_ascii_lowercase();
-        let host = host.strip_prefix("www.").unwrap_or(&host);
-        let cleaned_path = re.replace_all(u.path(), "");
-        let trimmed_path = cleaned_path.trim_end_matches('/').to_ascii_lowercase();
-        let path = if trimmed_path.is_empty() {
-            "/".to_string()
-        } else {
-            trimmed_path
-        };
-        let search = u
-            .query()
-            .map(|q| format!("?{}", q.to_ascii_lowercase()))
-            .unwrap_or_default();
-        format!("{host}{path}{search}")
-    } else {
-        raw_url
-            .trim()
-            .to_ascii_lowercase()
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_start_matches("www.")
-            .trim_end_matches('/')
-            .to_string()
-    }
+    let raw = crate::page_cache::document_url(raw_url.trim());
+    Url::parse(raw)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| raw.to_owned())
 }
 
 pub fn relax_quoted_constraints(query: &str) -> String {

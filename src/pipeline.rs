@@ -79,8 +79,6 @@ pub struct PlanContext {
     pub adapter_preset: Option<String>,
     #[serde(default)]
     pub meta_adapter: Option<String>,
-    #[serde(default)]
-    pub zdr_bypass: bool,
     /// Optional request-level search budget remaining (`None` = unbudgeted; `Some(0)` = exhausted).
     #[serde(default)]
     pub max_branches: Option<usize>,
@@ -143,13 +141,6 @@ pub struct UpstreamSearchBranchResponse {
 
 fn default_one() -> usize {
     1
-}
-
-fn strip_knowledge_if_zdr(mut body: Value, zdr: bool) -> Value {
-    if zdr && let Some(obj) = body.as_object_mut() {
-        obj.remove("knowledge");
-    }
-    body
 }
 
 fn coerce_uint_field(obj: &mut Map<String, Value>, key: &str) {
@@ -261,12 +252,10 @@ fn artifact_calibration_for<'a>(
         .or_else(|| engine.map(S1Engine::artifact_calibration))
 }
 
-fn branch_hash(prep: &crate::search::PreparedSubQuery, ctx: &PlanContext) -> String {
+fn branch_hash(prep: &crate::search::PreparedSubQuery) -> String {
     let mut body = prep.body.clone();
     body["query"] = Value::String(prep.query.to_ascii_lowercase());
-    if ctx.zdr_bypass {
-        body.as_object_mut().unwrap().remove("knowledge");
-    }
+
     hash_normalized_query_key(&body.to_string())
 }
 /// Validate and plan a single search, including its optional relaxed retry.
@@ -330,8 +319,8 @@ pub fn search_plan(
             };
         }
     };
-    let q_hash = branch_hash(&prep, &ctx);
-    let primary_body = strip_knowledge_if_zdr(prep.body, ctx.zdr_bypass);
+    let q_hash = branch_hash(&prep);
+    let primary_body = prep.body;
 
     let mut relaxed_query = None;
     let mut relaxed_fallback_body = None;
@@ -342,8 +331,7 @@ pub fn search_plan(
             retry_sub.query = rq;
             if let Ok(retry_prep) = prepare_branch(&retry_sub, &ctx.search_overrides) {
                 relaxed_query = Some(retry_prep.query);
-                relaxed_fallback_body =
-                    Some(strip_knowledge_if_zdr(retry_prep.body, ctx.zdr_bypass));
+                relaxed_fallback_body = Some(retry_prep.body);
             }
         }
     }
@@ -386,7 +374,12 @@ pub fn search_reduce(
         .as_ref()
         .or(response.recoverable_error.as_ref())
     {
-        return ToolWireResponse::error(format!("Error: {error}"));
+        let mut failure = ToolWireResponse::error(format!("Error: {error}"));
+        failure.meta = Some(Map::from_iter([(
+            "you/usage".into(),
+            build_you_usage_meta("search", 0, None, None, None, response.billed.clone()),
+        )]));
+        return failure;
     }
     let query = response
         .executed_query
@@ -396,7 +389,7 @@ pub fn search_reduce(
     let mut evidence = Vec::new();
     let mut knowledge = HashSet::new();
     const MAX_ITEMS: usize = 12;
-    if !state.context.zdr_bypass {
+    if branch.primary_body.get("knowledge").is_some() {
         for k in results["knowledge"].as_array().into_iter().flatten() {
             let title = k["title"].as_str().unwrap_or_default();
             let description = k["description"].as_str().unwrap_or_default();
@@ -555,8 +548,6 @@ pub struct PreResolvedExtractSlot {
     pub html: Option<String>,
     pub error: Option<String>,
     pub ssrf_blocked: bool,
-    #[serde(skip)]
-    indexed_source: Option<(String, Arc<crate::evidence::Index>)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -581,8 +572,6 @@ pub struct UpstreamExtractSlotResponse {
     pub raw_json: Option<Value>,
     #[serde(default)]
     pub billed: Option<Value>,
-    #[serde(default)]
-    pub upstream_zdr: bool,
     #[serde(default)]
     pub http_status_error: Option<u16>,
     #[serde(default)]
@@ -622,7 +611,7 @@ fn citation_url(resolved: &str, requested: &str) -> String {
     }
 }
 
-/// Pure Sans-I/O `you-extract` Stage 1: SSRF check, ZDR-safe `PublicPageLru` lookup, and `/v1/extract` body planning.
+/// Pure Sans-I/O `you-extract` Stage 1: SSRF check, `PublicPageLru` lookup, and `/v1/extract` body planning.
 pub fn extract_plan(
     engine: Option<&S1Engine>,
     page_cache: &mut PublicPageLru,
@@ -708,7 +697,6 @@ pub fn extract_plan(
                     html: None,
                     error: Some(ssrf_err),
                     ssrf_blocked: true,
-                    indexed_source: None,
                 }),
             });
             continue;
@@ -716,8 +704,7 @@ pub fn extract_plan(
 
         let source = req.extraction_source.unwrap_or(ExtractionSource::Blend);
         // Only standard parses belong in the public page cache.
-        let can_use_lru = !ctx.zdr_bypass
-            && source != ExtractionSource::Fetch
+        let can_use_lru = source != ExtractionSource::Fetch
             && !matches!(req.parse_effort, Some(crate::schemas::ParseEffort::Lite));
         if can_use_lru && let Some(cached) = page_cache.get(&url, &fmt_refs) {
             cache_hits += 1;
@@ -733,6 +720,14 @@ pub fn extract_plan(
             } else {
                 String::new()
             };
+            let windowed_md = select_window(
+                engine,
+                cached.index.as_ref(),
+                &cached.full_md,
+                &req.document_intent,
+                windowed_md,
+                per_doc_max_chars,
+            );
             let cached_url = citation_url(&cached.canonical_url, &url);
             slots.push(PlannedExtractSlot {
                 slot_idx,
@@ -750,7 +745,7 @@ pub fn extract_plan(
                     title: cached.title,
                     extracted: true,
                     markdown: windowed_md,
-                    indexed_source: cached.index.map(|idx| (cached.full_md, idx)),
+
                     html: cached
                         .full_html
                         .map(|h| truncate_chars(&h, per_doc_max_chars)),
@@ -775,7 +770,7 @@ pub fn extract_plan(
         }
 
         base_body.insert("extraction_source".to_string(), json!(source));
-        let timeout_cache_fallback_body = if source != ExtractionSource::Cache {
+        let timeout_cache_fallback_body = if source == ExtractionSource::Blend {
             let mut b = base_body.clone();
             b.insert("extraction_source".to_string(), json!("cache"));
             Some(Value::Object(b))
@@ -924,18 +919,7 @@ fn extract_reduce_impl(
                 document_intent: slot.document_intent.clone(),
                 title: pre.title.clone(),
                 extracted: pre.extracted,
-                markdown: if let Some((body, idx)) = &pre.indexed_source {
-                    select_window(
-                        engine,
-                        Some(idx),
-                        body,
-                        &slot.document_intent,
-                        pre.markdown.clone(),
-                        state.per_doc_max_chars,
-                    )
-                } else {
-                    pre.markdown.clone()
-                },
+                markdown: pre.markdown.clone(),
                 html: pre.html.clone(),
                 error: pre.error.clone(),
                 ssrf_blocked: pre.ssrf_blocked,
@@ -1029,7 +1013,7 @@ fn extract_reduce_impl(
         let index = indexes
             .entry(resp.slot_idx)
             .or_insert_with(|| engine.and_then(|_| crate::evidence::Index::build(full_md)));
-        if !shared && extracted && slot.can_use_lru && !resp.upstream_zdr {
+        if !shared && extracted && slot.can_use_lru {
             let fmt_refs: Vec<&str> = slot.formats.iter().map(String::as_str).collect();
             // Cache write only; S1 scoring below runs without any cache lock held.
             write_cache(
@@ -1085,7 +1069,25 @@ fn extract_reduce_impl(
         })
         .collect();
     let scored =
-        score_extracted_docs_with_s1_adapted(engine, &docs_to_score, active_adapter.as_ref());
+        match score_extracted_docs_with_s1_adapted(engine, &docs_to_score, active_adapter.as_ref())
+        {
+            Ok(v) => v,
+            Err(err) => {
+                let mut response = ToolWireResponse::error(format!("Error: {err}"));
+                response.meta = Some(Map::from_iter([(
+                    "you/usage".into(),
+                    build_you_usage_meta(
+                        "extract",
+                        0,
+                        None,
+                        None,
+                        None,
+                        merge_billed_usage(&billed_list),
+                    ),
+                )]));
+                return response;
+            }
+        };
     let bare_root_floor = active_adapter
         .as_ref()
         .and_then(|a| a.policy.bare_root_min_score)
@@ -1135,6 +1137,7 @@ fn extract_reduce_impl(
     };
 
     let structured = FanoutExtractOutput {
+        warnings: resolved_adapter.warning.map(|w| vec![w]),
         documents_requested: results.len(),
         documents_meeting_intent: meeting_intent,
         adapter_applied,

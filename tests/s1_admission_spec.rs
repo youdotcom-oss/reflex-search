@@ -114,7 +114,7 @@ async fn spawn_mock(block: bool) -> Mock {
                     SEARCH_BODY
                 };
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nX-YDC-Usage: {{\"v\":1,\"usage\":[{{\"sku\":\"page\",\"count\":1}}]}}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 );
@@ -154,9 +154,43 @@ async fn atomic_search_skips_admission_but_extraction_still_requires_the_residen
     };
     let blocked = atomic.execute(request()).await;
     assert!(blocked.is_error && blocked.telemetry.s1_degraded_concurrency);
+    assert_eq!(
+        blocked.meta.unwrap()["you/usage"]["billed"]["usage"][0]["count"],
+        1
+    );
+    let cal = atomic.calibrate(json!({})).await;
+    assert!(cal.is_error && cal.telemetry.s1_degraded_concurrency);
     drop(permits);
-    let extracted = atomic.execute(request()).await;
+    let mut read = request();
+    read.context = Some(reflex_search::runtime::ExecuteContext {
+        adapter_token: Some("invalid".into()),
+        ..Default::default()
+    });
+    let extracted = atomic.execute(read).await;
     assert_eq!(extracted.meta.unwrap()["you/reflex"]["used_s1"], true);
+    assert!(
+        !extracted.structured_content.unwrap()["warnings"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    for (url, split, expected) in [
+        (
+            "https://EXAMPLE.org:443/p#two",
+            "validation",
+            "document crosses splits",
+        ),
+        ("https://example.org/p", "fit", "document crosses groups"),
+        ("not a url", "fit", "invalid document URL"),
+    ] {
+        let case = |url: &str, group: &str, split: &str| json!({"group_id":group,"split":split,"doc_kind":"extracted_doc","outcome":true,"text":json!({"url":url,"title":"Report","markdown":"Annual totals and summary","document_intent":format!("Find totals for {group}"),"extracted":true}).to_string()});
+        let out=atomic.calibrate(json!({"caller_model":"glm-5.4","target":"extract_relevance","cases":[case("https://example.org/p#one","a","fit"),case(url,"b",split)]})).await;
+        assert!(
+            out.is_error && out.content.join("").contains(expected),
+            "{:?}",
+            out.content
+        );
+    }
 }
 
 #[tokio::test]
@@ -205,7 +239,7 @@ fn cfg(mock: &Mock, dir: PathBuf, workers: usize, budget_ms: u64) -> RuntimeConf
         timeout_ms: 15_000,
         default_adapter_token: None,
         default_adapter_preset: None,
-        default_zdr_bypass: false,
+
         s1_max_concurrency: workers,
         s1_acquire_timeout_ms: budget_ms,
     }
@@ -485,9 +519,8 @@ async fn four_busy_slots_queue_both_deepseek_siblings_past_ten_seconds() {
     assert_eq!(rt.s1_available_permits(), 4);
 }
 
-/// ZDR and no-engine paths: no wait, flag false. Fails if either path waits or sets the flag.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn zdr_and_no_engine_no_wait_no_flag() {
+async fn no_engine_no_wait_no_flag() {
     let Some(dir) = weights_dir() else { return };
     let mock = spawn_mock(false).await;
 
@@ -509,27 +542,6 @@ async fn zdr_and_no_engine_no_wait_no_flag() {
         "no-engine is not admission-degraded"
     );
     assert!(t0.elapsed() < Duration::from_secs(3));
-
-    // ZDR with engine + drained permits + zero budget: must NOT wait or flag.
-    let rt = runtime(&mock, dir, 2, 0).await;
-    let _held = rt.test_drain_s1_permits(2);
-    let mut req = ExecuteRequest::new("you-search", search_args());
-    req.context = Some(reflex_search::runtime::ExecuteContext {
-        zdr_bypass: Some(true),
-        ..Default::default()
-    });
-    let t0 = Instant::now();
-    let r = rt.execute(req).await;
-    assert!(!r.is_error);
-    assert!(
-        !r.telemetry.s1_degraded_concurrency,
-        "ZDR is not admission-degraded"
-    );
-    assert!(r.telemetry.s1_reduce.is_none());
-    assert!(
-        t0.elapsed() < Duration::from_secs(3),
-        "ZDR must not wait for a permit"
-    );
 }
 
 /// Only extract reduction waits; preserve the page charge on timeout.
@@ -579,7 +591,10 @@ async fn extract_reduce_scoring_does_not_hold_cache_lock() {
         panic!("plan ready")
     };
 
-    // upstream_zdr=true => no cache write; scoring still runs. Hold the lock for the whole call.
+    let mut state = state;
+    for slot in &mut state.slots {
+        slot.can_use_lru = false;
+    }
     let resp = vec![UpstreamExtractSlotResponse {
         slot_idx: state
             .slots
@@ -589,7 +604,7 @@ async fn extract_reduce_scoring_does_not_hold_cache_lock() {
             .unwrap_or(0),
         raw_json: Some(serde_json::from_str(EXTRACT_BODY).unwrap()),
         billed: None,
-        upstream_zdr: true,
+
         http_status_error: None,
         transport_error: None,
     }];
@@ -637,7 +652,7 @@ fn extract_reduce_old_mut_signature_still_works() {
             .unwrap_or(0),
         raw_json: Some(serde_json::from_str(EXTRACT_BODY).unwrap()),
         billed: None,
-        upstream_zdr: false, // exercises the &mut cache-write path
+
         http_status_error: None,
         transport_error: None,
     }];
