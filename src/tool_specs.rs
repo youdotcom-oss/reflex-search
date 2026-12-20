@@ -14,29 +14,24 @@ pub const YOU_SEARCH_TOOL_NAME: &str = "you-search";
 pub const YOU_EXTRACT_TOOL_NAME: &str = "you-extract";
 pub const YOU_CALIBRATE_TOOL_NAME: &str = "you-calibrate";
 
-pub const YOU_SEARCH_TITLE: &str = "You.com Parallel Web & Knowledge Search";
+pub const YOU_SEARCH_TITLE: &str = "You.com Web & Knowledge Search";
 pub const YOU_EXTRACT_TITLE: &str = "You.com Parallel Web & PDF Extract with Intent Scoring";
 pub const YOU_CALIBRATE_TITLE: &str =
     "Calibrate a Reflex Search residual from verified grouped outcomes";
 
-pub const YOU_SEARCH_DESCRIPTION: &str = concat!(
-    "Cite supporting URLs beside claims. Run parallel web and knowledge sub-queries in one round and receive a single deduplicated, relevance-ranked `evidence` list scored against your `intent`, plus stateless state (`round`, `turn`, `next_round`, `next_turn`) and routing guidance (`next_step`, `recommended_difficulty_next_round`, `recommended_extract_urls`, and `suggested_exclude_domains`).\n>\n",
-    "How to use `you-search` across rounds:\n",
-    "- Start at `round: 1` when you need external evidence. If the exact source URL is already known, use `you-extract` directly.\n",
-    "- On `round: 1`: omit `perceived_difficulty` and issue `3–4` complementary sub-queries covering distinct facets or entities (Round 1 runs at `\"medium\"` breadth, up to `4` parallel sub-queries).\n",
-    "- Follow `next_step`: when `answer`, cite returned evidence directly; when `read`, pass `recommended_extract_urls` (each with a focused `document_intent`, plus `round: next_round` and `turn: next_turn`) to `you-extract` in parallel.\n",
-    "- On `round >= 2`: pass `round: next_round`, `turn: next_turn`, adopt `recommended_difficulty_next_round` (`\"easy\"` `1–2`, `\"medium\"` `3–4`, or `\"hard\"` `5–12` sub-queries), refine query phrasings, and pass `suggested_exclude_domains` into `exclude_domains` to surface fresh independent sources."
-);
-
-pub const YOU_EXTRACT_DESCRIPTION: &str = concat!(
-    "Cite supporting URLs beside claims. Fetch focused evidence from 1–6 public webpage or PDF URLs concurrently in a single call, selecting passages for each `document_intent` and returning progress (`round`, `turn`, `next_round`, `next_turn`), `intent_match_score` (`0..1`), `meets_intent`, and an optional recovery `hint` per document.\n>\n",
-    "How to use:\n",
-    "- Pass known source URLs, including those supplied by the user or returned in `recommended_extract_urls`, together in `requests`.\n",
-    "- Do not guess paths or use a homepage to locate subpages. Search with `site:<domain>` first, or follow `results[].hint.suggested_query` when returned.\n",
-    "- Set a specific `document_intent` on each URL stating the exact fact, table, quote, or claim sought."
-);
-
-pub const YOU_CALIBRATE_DESCRIPTION: &str = "Audit model and harness traces locally first. Supply one directly supervised target; text is serialized {context,candidate_id} for a web finalist or an exact displayed DocToScore for extraction. See skill://you-calibrate/references/contract.md. No rollouts, policy overrides or stop fitting. Insufficient evidence returns no token.";
+pub const YOU_SEARCH_DESCRIPTION: &str = r#"Search the web for current information, facts, news, and sources.
+>
+Best for: current events, facts about people, companies, and organizations, finding primary sources, verifying claims.
+Returns: ranked results with URLs and snippets — read them with you-extract before answering; snippets are not page content.
+>
+Query tips:
+- One intent per search, phrased naturally: "effective date of the revised policy" — not a question, not a pile of synonyms.
+- Inline filters are mapped automatically: `site:<domain>`, `lang:fr`, `loc:DE`.
+- On zero results, don't repeat the query: drop exact-phrase ("quoted") constraints first, then widen — keep domain filters unless the domain itself was wrong. Or read the best prior result with you-extract.
+- Use `query` for the search terms and `intent` for the specific evidence this search should find in support of the broader objective.
+- For independent facts, entities, or comparisons, issue complementary search calls in parallel within the same turn."#;
+pub const YOU_EXTRACT_DESCRIPTION: &str = "Extract focused passages from known webpages or PDFs. Use when you already have a URL and need more than a search highlight. Supply 1–6 URLs together in `requests`, each with a focused `document_intent`.";
+pub const YOU_CALIBRATE_DESCRIPTION: &str = "Trusted host only: fit a signed correction from grouped labels, not raw traces. For Atomic extraction, supply caller_model, target extract_relevance and separate fit and validation groups from one caller. Compares document decisions against identity and the current preset, not final answers. No automatic activation. Protect the returned token. See skill://you-calibrate/references/contract.md.";
 
 /// Wire projection format for tool definitions exported by `reflex-search`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,7 +214,11 @@ pub fn canonical_search_contract() -> CanonicalToolContract {
         name: YOU_SEARCH_TOOL_NAME,
         title: YOU_SEARCH_TITLE,
         description: YOU_SEARCH_DESCRIPTION,
-        input_schema: clean_object_schema::<FanoutSearchInput>(true),
+        input_schema: {
+            let mut schema = clean_object_schema::<FanoutSearchInput>(true);
+            schema["required"] = json!(["query", "intent"]);
+            schema
+        },
         output_schema: clean_object_schema::<FanoutSearchOutput>(false),
         read_only_hint: true,
         destructive_hint: false,
@@ -246,17 +245,19 @@ pub fn canonical_calibrate_contract() -> CanonicalToolContract {
         title: YOU_CALIBRATE_TITLE,
         description: YOU_CALIBRATE_DESCRIPTION,
         input_schema: json!({"type":"object","required":["target","cases"],"additionalProperties":false,
-                "properties":{"target":{"description":"Supervised decision head.","type":"string","enum":["worth_reading","extract_relevance"]},
+                "properties":{"caller_model":{"description":"Exact caller ID for extraction hill climbing. Omit for single-head calibration without a preset comparison.","type":"string","minLength":1,"maxLength":128},
+                "target":{"description":"Use extract_relevance for Atomic. worth_reading is for offline checkpoint experiments only.","type":"string","enum":["worth_reading","extract_relevance"]},
                 "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"array","minItems":1,"maxItems":300,"items":{"type":"object",
                     "required":["doc_kind","text","outcome","group_id"],"additionalProperties":false,
-                    "properties":{"doc_kind":{"description":"Use search_hit for worth or extracted_doc for relevance.","type":"string","enum":["search_hit","extracted_doc"]},
+                    "properties":{"split":{"description":"Fit or independent validation. Keep all related cases in one group and split. Validation requires caller_model.","type":"string","enum":["fit","validation"],"default":"fit"},
+                    "doc_kind":{"description":"Use search_hit for worth or extracted_doc for relevance.","type":"string","enum":["search_hit","extracted_doc"]},
                     "text":{"description":"Serialized finalist context and candidate_id or the exact displayed DocToScore.","type":"string","minLength":1,"maxLength":131072},"outcome":{"description":"Directly verified outcome for this target.","type":"boolean"},
                     "group_id":{"description":"Common task root kept together during cross-validation.","type":"string","minLength":1},"weight":{"description":"Optional relative importance.","type":"number","minimum":0.1,"maximum":5}}}}}}),
         output_schema: json!({"type":"object","required":["schema_version","graduated","encoder_fingerprint","target","cases","groups","adapter_token","byte_length","cv_report","kid"],
                 "properties":{"schema_version":{"description":"Version of the calibration response.","const":"d0-v1"},"graduated":{"description":"Whether the correction passed the grouped validation gates.","type":"boolean"},
                 "encoder_fingerprint":{"description":"Checkpoint identity binding the correction.","type":"string"},"target":{"description":"Supervised decision head.","type":"string"},"kid":{"description":"Signing key identifier.","type":"string"},
                 "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"integer"},"groups":{"description":"Distinct task groups.","type":"integer"},"adapter_token":{"description":"Signed correction, null when not graduated.","type":["string","null"]},
-                "byte_length":{"description":"Signed token length, otherwise null.","type":["integer","null"]},"cv_report":{"description":"Grouped out-of-fold metrics, null if insufficient evidence.","type":["object","null"]}}}),
+                "byte_length":{"description":"Signed token length, otherwise null.","type":["integer","null"]},"cv_report":{"description":"Grouped diagnostics. With caller_model, includes control comparisons and independent validation status. May be null for insufficient legacy cases.","type":["object","null"]}}}),
         read_only_hint: true,
         destructive_hint: false,
         open_world_hint: false,
@@ -293,7 +294,7 @@ impl CanonicalToolContract {
                     props["country"]["enum"] = json!(crate::search::SUPPORTED_COUNTRIES);
                     props["language"]["enum"] = json!(crate::search::SUPPORTED_LANGUAGES);
                     tool["_meta"] = json!({(crate::search::SEARCH_META_KEY): {
-                        "description":"Trusted tools/call _meta overrides for every sub-query. Host values win. Language, country, include_domains and boost_domains are host-only.",
+                        "description":"Trusted tools/call _meta overrides for the query and retry. Host values win. Language, country, include_domains and boost_domains are host-only.",
                         "schema":schema
                     }});
                 }

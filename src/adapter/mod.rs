@@ -2,6 +2,7 @@
 //! built-in per-model MCP Resources, and 5-fold CV + 95% Wilson calibrator (1:1 parity with TypeScript).
 
 pub(crate) mod calibration;
+mod climb;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Mutex, OnceLock};
@@ -86,10 +87,10 @@ pub struct AdapterPolicyWire {
     pub early_worth_milli: Option<[u16; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused_read_cap: Option<u8>,
-    /// Maximum parallel sub-queries allowed on `round >= 2` when `perceived_difficulty` is `"hard"` (`4..12`).
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round2_hard_ceiling: Option<u8>,
-    /// Maximum `recommended_extract_urls` emitted on `round >= 3` (`0..3`) to curb or encourage late-turn reading.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round3_max_extract_urls: Option<u8>,
     /// BM25 score ratio (`0.35..0.85`, default `0.58`) required to unlock a second disjoint window on non-`"hard"` extracts.
@@ -101,13 +102,13 @@ pub struct AdapterPolicyWire {
     /// Per-model `intent_match_score` floor (`0.38..0.62`) required for non-root extracted documents to pass `meets_intent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_meets_intent_floor: Option<f64>,
-    /// Earliest search round (`1..10`) at which Gate 2 may transition non-empty returns from `"read"` to `"answer"` or `"stop"`.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_answer_round: Option<u8>,
-    /// Search round (`4..9`) at which broad multi-facet searches begin tapering from `"read"` to `"answer"` when coverage suffices.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broad_taper_round: Option<u8>,
-    /// Per-model Round-1 `P(highlights_sufficient)` floor (`0.50..1.00`) required before Gate 2 may emit `"answer"` on Turn 1 via the sufficiency probe. `1.0` disables the Round-1 probe path entirely for this model.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r1_highlight_floor: Option<f64>,
 }
@@ -628,75 +629,6 @@ pub fn is_state_in_adapter_domain(
     best_cos >= adapter.nn_floor
 }
 
-/// Probability that the research intent is **set-shaped** (its answer is an exhaustive set of items or
-/// their count), from the fitted `set_shape` directional head over the frozen intent/summary state `z`.
-///
-/// Returns `None` when no `set_shape` head is installed (legacy behavior: caller falls back to its own
-/// heuristic/classifier). Language-agnostic: the head is a linear probe on multilingual
-/// `embeddinggemma-2` geometry, not on lexical cues. `p_base` should be the caller's prior
-/// (e.g. `0.5` for a neutral prior, or a base-rate prior); the head applies its zero-centered
-/// residual with `delta_b == 0` exactly like the per-model decision heads.
-pub fn set_shape_probability(
-    p_base: f64,
-    state_z: Option<&[f32]>,
-    adapter: Option<&VerifiedReflexAdapter>,
-) -> Option<f64> {
-    let ad = adapter?;
-    let _ = ad.set_shape.as_ref()?;
-    Some(apply_adapter_prob_shift(
-        p_base,
-        state_z,
-        ad.set_shape.as_ref(),
-        Some(ad),
-    ))
-}
-
-/// Whether the intent is set-shaped at the given probability threshold (default operating point `0.5`).
-pub fn is_set_shaped(
-    p_base: f64,
-    state_z: Option<&[f32]>,
-    adapter: Option<&VerifiedReflexAdapter>,
-    threshold: f64,
-) -> Option<bool> {
-    set_shape_probability(p_base, state_z, adapter).map(|p| p >= threshold)
-}
-
-/// Calibrated Round-1 `P(highlights_sufficient | summary_z)` (`0..1`) over the `768`-d Gate-2
-/// summary embedding (`0.0 ms` extra encoder latency).
-///
-pub fn r1_highlights_sufficient_prob(
-    state_z: Option<&[f32]>,
-    artifact_cal: Option<&serde_json::Value>,
-) -> Option<f64> {
-    if std::env::var("REFLEX_DISABLE_R1_PROBE")
-        .ok()
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
-    {
-        return None;
-    }
-    let z = state_z?;
-    if z.len() < STATE_DIM {
-        return None;
-    }
-
-    if let Some(cfg) = artifact_cal.and_then(|c| c.get("r1_highlights_sufficient")) {
-        if cfg.as_bool() == Some(false) {
-            return None;
-        }
-        let w_i8 = cfg.get("w_i8").and_then(serde_json::Value::as_str)?;
-        let scale = cfg.get("w_scale").and_then(serde_json::Value::as_f64)?;
-        let bias = cfg
-            .get("bias")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0);
-        let w = decode_int8_vec(w_i8, scale, STATE_DIM).ok()?;
-        let logit = (dot768(&w, z) + bias).clamp(-14.0, 14.0);
-        return Some(1.0 / (1.0 + (-logit).exp()));
-    }
-
-    None
-}
-
 pub fn apply_adapter_prob_shift(
     p_base: f64,
     state_z: Option<&[f32]>,
@@ -740,6 +672,12 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         summary: "muse-wonder-1.0: Reflex Search identity.",
     },
     ModelCatalogEntry {
+        slug: "muse-ember-1.1",
+        display_name: "Muse Ember 1.1",
+        aliases: &["meta/muse-ember-1.1"],
+        summary: "muse-ember-1.1: Reflex Search identity.",
+    },
+    ModelCatalogEntry {
         slug: "muse-ember-1.0",
         display_name: "Muse Ember 1.0",
         aliases: &["muse-ember", "meta/muse-ember"],
@@ -750,6 +688,24 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         display_name: "Muse Spark 1.3",
         aliases: &["muse-spark", "meta/muse-spark-1.3"],
         summary: "muse-spark-1.3: Reflex Search identity.",
+    },
+    ModelCatalogEntry {
+        slug: "deepseek-v4.1-flash-1214",
+        display_name: "DeepSeek V4.1 Flash 1214",
+        aliases: &[],
+        summary: "deepseek-v4.1-flash-1214: Reflex Search caller preset.",
+    },
+    ModelCatalogEntry {
+        slug: "deepseek-v4.1-flash-1017",
+        display_name: "DeepSeek V4.1 Flash 1017",
+        aliases: &[],
+        summary: "deepseek-v4.1-flash-1017: Reflex Search caller preset.",
+    },
+    ModelCatalogEntry {
+        slug: "ergo-1.0",
+        display_name: "Ergo 1.0",
+        aliases: &[],
+        summary: "ergo-1.0: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "deepseek-v4.1-flash",
@@ -861,6 +817,49 @@ fn make_identity_wire(slug: &str, expected_fp: &str, kid: &str) -> ReflexAdapter
         set_shape: None,
         policy: None,
     }
+}
+
+// Augment the pinned calibration in memory only. Custom bundles and already signed
+// tokens must keep their own heads, even if they use the same caller slug.
+pub(crate) fn load_calibration(bytes: &[u8]) -> Result<serde_json::Value> {
+    use sha2::Digest;
+    let mut cal: serde_json::Value = serde_json::from_slice(bytes)?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    if !crate::weights::REFLEX_FILES.contains(&("calibration.json", digest.as_str())) {
+        return Ok(cal);
+    }
+    #[derive(Deserialize)]
+    struct ExtractionHeads {
+        encoder_fingerprint: String,
+        heads: std::collections::BTreeMap<String, WireHeadShift>,
+    }
+    let overlay: ExtractionHeads = serde_json::from_str(include_str!("extraction.json"))?;
+    ensure!(
+        overlay.encoder_fingerprint == CURRENT_ENCODER_FINGERPRINT
+            && cal["encoder_fingerprint"] == CURRENT_ENCODER_FINGERPRINT,
+        "incompatible extraction heads"
+    );
+    let presets = cal["model_adapters"]
+        .as_object_mut()
+        .context("missing model adapters")?;
+    for (slug, head) in overlay.heads {
+        let entry = find_preset(&slug)
+            .filter(|p| p.slug == slug)
+            .context("unknown extraction caller")?;
+        let wire = presets
+            .entry(slug)
+            .or_insert_with(|| serde_json::json!(preset_to_wire(entry, "k1")));
+        ensure!(
+            wire["extract_relevance"].is_null(),
+            "conflicting extraction head"
+        );
+        wire["extract_relevance"] = serde_json::to_value(head)?;
+        ensure!(
+            parse_wire_payload_value(wire).is_some(),
+            "invalid extraction preset"
+        );
+    }
+    Ok(cal)
 }
 
 pub fn resolve_builtin_preset(slug_or_alias: &str) -> Option<VerifiedReflexAdapter> {
@@ -1176,7 +1175,7 @@ pub fn read_reflex_adapter_resource_with_artifact(
             "slug": "identity",
             "display_name": "Identity (Unshifted Default Reflex Heads)",
             "aliases": ["identity"],
-            "summary": "Pure pass-through to the default Reflex decision heads and harness (zero probability shift, zero policy overrides; default for unknown models).",
+            "summary": "Shared behavior without caller-specific shifts or overrides. Default for unknown models.",
             "identity": true,
             "encoder_fingerprint": active_fp,
             "kid": kid,

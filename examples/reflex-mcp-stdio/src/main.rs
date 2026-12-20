@@ -1,46 +1,30 @@
-//! Standalone `stdio` MCP server binary for `you-search`, `you-extract`, and `you-calibrate`
-//! powered by `youdotcom-reflex-search` (`v0.5.0`).
-//!
-//! All diagnostic output is written exclusively to `stderr` so `stdout` remains
-//! a clean JSON-RPC 2.0 stream for MCP clients.
+//! Standalone stdio transport. Keep stdout exclusively for JSON-RPC.
 
 use anyhow::Result;
-use reflex_mcp_stdio::s1_engine::S1Engine;
-use reflex_mcp_stdio::server::{ReflexConfig, ReflexMcpServer};
-use reflex_search::runtime::ensure_weights_in_dir;
+use reflex_mcp_stdio::server::ReflexMcpServer;
+use reflex_search::runtime::{ReflexRuntime, RuntimeConfig};
 use rmcp::{ServiceExt, transport::stdio};
-use std::path::PathBuf;
-use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let config = ReflexConfig::from_env();
-    let disable_s1 = std::env::var("REFLEX_DISABLE_S1")
-        .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
-
-    let s1_engine = if disable_s1 {
-        eprintln!("[reflex-mcp] REFLEX_DISABLE_S1=1 set; running with deterministic RRF fallback.");
-        None
-    } else {
-        let explicit_dir = std::env::var("S1_ARTIFACT_DIR")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from);
-        let resolved_dir = if let Some(ref dir) = explicit_dir
-            && dir.join("model.safetensors").exists()
-            && dir.join("heads.safetensors").exists()
-        {
-            Ok(dir.clone())
-        } else {
-            ensure_weights_in_dir(explicit_dir.as_deref(), None).await
-        };
-        Some(Arc::new(S1Engine::load(&resolved_dir?)?))
+    let settings = RuntimeConfig {
+        timeout_ms: 110_000,
+        ..RuntimeConfig::from_env_with_client_info(concat!(
+            "reflex-mcp-stdio/",
+            env!("CARGO_PKG_VERSION")
+        ))
     };
-
-    let server = ReflexMcpServer::new(config, s1_engine);
-    let service = server.serve(stdio()).await?;
-    service.waiting().await?;
+    let runtime = if settings.disable_s1 {
+        eprintln!("[reflex-mcp] REFLEX_DISABLE_S1 set; neural inference disabled.");
+        ReflexRuntime::new(settings)?
+    } else if settings.model_dir.as_ref().is_some_and(|dir| {
+        dir.join("model.safetensors").exists() && dir.join("heads.safetensors").exists()
+    }) {
+        ReflexRuntime::start_resident(settings).await?
+    } else {
+        ReflexRuntime::from_config_or_download(settings).await?
+    };
+    let server = ReflexMcpServer { runtime };
+    server.serve(stdio()).await?.waiting().await?;
     Ok(())
 }

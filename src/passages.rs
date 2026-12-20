@@ -6,39 +6,16 @@ use crate::search::dedupe_url_key;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-// MCP structuredContent stays schema-compatible for hosts and the stateless harness.
+// Keep the full structured output for hosts; send the compact view to the caller.
 // Only the separate model text projection carries passage boundaries as an array.
 pub(crate) fn caller_text(structured: &Value, passages: Vec<Vec<&str>>) -> String {
     let mut view = structured.clone();
     let obj = view.as_object_mut().expect("serialized search output");
-    for key in [
-        "intent",
-        "perceived_difficulty",
-        "adapter_applied",
-        "evidence_coverage_score",
-    ] {
-        obj.remove(key);
-    }
-    for key in [
-        "seen_extract_urls",
-        "seen_query_hashes",
-        "suggested_exclude_domains",
-        "recommended_extract_urls",
-    ] {
-        if obj
-            .get(key)
-            .and_then(Value::as_array)
-            .is_some_and(Vec::is_empty)
-        {
-            obj.remove(key);
-        }
-    }
+    obj.retain(|key, _| matches!(key.as_str(), "evidence" | "warnings"));
     let items = obj["evidence"].as_array_mut().expect("serialized evidence");
     for (item, parts) in items.iter_mut().zip(passages) {
         let fields = item.as_object_mut().expect("serialized evidence item");
-        for k in ["matched_query", "relevance_score", "branch_hits"] {
-            fields.remove(k);
-        }
+        fields.remove("matched_query");
         if fields["kind"] == "web_highlight" {
             fields.retain(|k, _| matches!(k.as_str(), "url" | "title" | "page_age" | "highlights"));
             fields.insert("highlights".into(), serde_json::json!(parts));

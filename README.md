@@ -1,8 +1,8 @@
 # Reflex Search
 
-Give an agent two tools: **`you-search`** finds and ranks evidence for a question. **`you-extract`** reads selected pages or PDFs for a specific fact. You.com provides the search index and page retrieval. The [Reflex Search model](https://huggingface.co/youdotcom/reflex-search) runs on your CPU. Your agent writes the answer.
+Give your agent two tools. **`you-search`** selects whole passages from one query, preserving upstream web order. **`you-extract`** reads a webpage or PDF for specific evidence using the [local CPU model](https://huggingface.co/youdotcom/reflex-search). You.com handles retrieval. The agent plans parallel searches, chooses what to read and writes the answer.
 
-Use this SDK if you want to send several searches at once and get **one ranked evidence list** rather than merge results, rerank snippets and decide which pages to fetch yourself. If you need an unmodified search response or every byte of a page, use the [You.com APIs](https://you.com/docs) directly.
+This checkout uses the Atomic Field contract only. It is a breaking change from the published SDK. See the [integration guide](docs/integration-guide.md) before switching. For unmodified responses use the [You.com APIs](https://you.com/docs).
 
 [Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
 
@@ -26,34 +26,22 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 
 The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/9b412dd00652fb7e350e1964292d5e1892350078). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
-**Replacing an existing integration?** Keep the names `you-search` and `you-extract`, replace their definitions with `tools/list`, and remove the old registrations. The inputs and outputs change. Wrap each query in `sub_queries`, pair each URL with a `document_intent`, and read `structuredContent` for host logic. For `you-search`, send only the compact first text block to the caller model: its web `highlights` are an array of whole passages, while the full structured schema retains a string and host metadata. Expose only these two tools for research. `you-calibrate` is optional and intended for offline evaluation.
+Refresh tool registrations from `tools/list`. Expose only search and extraction for research. `you-calibrate` is optional and intended for offline evaluation.
 
-The optional [you-web skill](skills/you-web/SKILL.md) helps an agent judge evidence and cite sources. Clients can discover it through `skills/list` or read `skill://you-web/SKILL.md` as an MCP resource. Neither skill is required to call the tools.
+The optional [you-web skill](skills/you-web/SKILL.md) helps an agent judge evidence and cite sources. Clients can discover it through `skills/list` or read `skill://you-web/SKILL.md` as an MCP resource. The optional [you-calibrate skill](skills/you-calibrate/SKILL.md) helps diagnose how a caller uses the tools, from an MCP conversation or an authorized local trace. Neither skill is required to call the research tools.
 
 ## Search, then read only if needed
 
-Call `you-search` with the question you need answered and one or more complementary queries:
+Send one `query` and an `intent` describing what the evidence needs to establish. Issue independent calls in parallel.
 
 ```json
 {
   "intent": "What is PostgreSQL's default TCP port, and does changing it require a restart?",
-  "sub_queries": [
-    {"query": "PostgreSQL port default site:postgresql.org"},
-    {"query": "PostgreSQL port server start configuration site:postgresql.org"}
-  ]
+  "query": "PostgreSQL port default server start site:postgresql.org"
 }
 ```
 
-The SDK normalizes operators, runs queries in parallel, retries eligible empty quoted searches within budget, deduplicates results and ranks them against `intent`. The first round runs up to four queries. A single tool call can use multiple billable searches.
-
-Read `evidence` and `next_step`. A web hit has a URL, title and selected text. Licensed answers carry attribution names. Use the returned URL beside the claim it supports, or credit the named provider for URL-less data. No numbered citation registry is required.
-
-| `next_step` | What to do for this search intent |
-| --- | --- |
-| `answer` | Use the evidence if it supports the claim. |
-| `read` | Send relevant `recommended_extract_urls` to `you-extract`. |
-| `revise` | Search the missing facet with different terms. |
-| `stop` | Report the gap or move to another part of the task. |
+Search requests five results by default and may relax quotes once on an empty response. Send the compact first text block to the model, not a second copy of `structuredContent`. Its web `highlights` are whole passages. The structured view joins those passages in one string for the host. Preserve licensed attribution and dates. A URL alone is not evidence.
 
 For example, to verify the restart requirement, call `you-extract`:
 
@@ -70,31 +58,29 @@ Batch up to six public URLs. Inspect `results[].extracted`, `meets_intent` and `
 
 ## Set search policy without prompting the model
 
-Most callers need no overrides. For a trusted host rule, send it **outside** `arguments`. This `tools/call` example requests a structured people list and applies a country and moderation setting across all branches and retries:
+This `tools/call` example requests a people list. The host applies country and moderation settings to the query and any retry outside `arguments`.
 
 ```json
 {
   "name": "you-search",
   "arguments": {
     "intent": "Find engineers at Stripe in London",
-    "sub_queries": [{
-      "query": "engineers at \"Stripe\" in \"London\"",
-      "knowledge": {"mode": "pro", "count": 5}
-    }]
+    "query": "engineers at Stripe in London",
+    "knowledge": {"mode": "pro", "count": 5}
   },
   "_meta": {"com.you.com/search": {"country": "GB", "safesearch": "strict"}}
 }
 ```
 
 - **Per query:** `query`, `freshness`, `offset`. Inline `site:`, `lang:`, `loc:` and `filetype:` are normalized by the SDK.
-- **Per query or host:** `count`, `extraction`, `extraction_source`, `crawl_timeout`, `safesearch`, `exclude_domains`, `knowledge`. Defaults are 10 results per section, highlights and standard knowledge. `knowledge.mode` accepts `standard`, `pro` or `off`. Pro adds people and company cards with `data.rows`, `data.total_rows` and `data.truncated`; `knowledge.count` limits each list to 1–25 rows, not web results.
+- **Per query or host:** `count`, `extraction`, `extraction_source`, `crawl_timeout`, `safesearch`, `exclude_domains`, `knowledge`. Defaults: five results per section, highlights and standard knowledge. `knowledge.mode` accepts `standard`, `pro` or `off`. Pro adds people and company cards with `data.rows`, `data.total_rows` and `data.truncated`; `knowledge.count` limits each list to 1–25 rows, not web results.
 - **Host only:** `language`, `country`, `include_domains`, `boost_domains`. Nonempty includes conflict with exclusions or boosts. Domain filters guide retrieval; they do not authorize subsequent URL access.
 
-See [Search Parameter Controls](docs/search-parameter-controls.md) for schema discovery, override precedence, SDK and HTTP settings, and a worked example across two search branches.
+See [Search Parameter Controls](docs/search-parameter-controls.md) for schema discovery, override precedence, SDK and HTTP settings, and a worked example across two independent searches.
 
 ## Embed in a Rust application
 
-Use a path dependency to test this checkout. SDK **0.7.0** pairs with model **0.5.0**. The examples here target this source tree.
+Use a path dependency for this unpublished checkout. The model remains **0.5.0**.
 
 ```toml
 [dependencies]
@@ -113,7 +99,7 @@ async fn main() -> anyhow::Result<()> {
     let runtime = ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await?;
     let response = runtime.search(SearchRequest::new(json!({
         "intent": "What is PostgreSQL's default TCP port?",
-        "sub_queries": [{"query": "PostgreSQL default port site:postgresql.org"}]
+        "query": "PostgreSQL default port site:postgresql.org"
     }))).await;
     if response.is_error {
         anyhow::bail!("{}", response.content.join("\n"));
@@ -123,13 +109,13 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-Reuse one runtime. For a model API, export the two definitions with `tool_specs::project_tool_contracts(projection, false)` and dispatch calls with `ReflexRuntime::execute`. MCP, OpenAI Chat, Responses and Anthropic Messages share the same contracts. Other languages can use the [C ABI](include/reflex_search.h) or the [stdio server](examples/reflex-mcp-stdio/README.md).
+Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::project_tool_contracts(projection, false)` and dispatch calls with `execute`. MCP, OpenAI Chat, Responses and Anthropic Messages share the same contracts. Other languages can use the [C ABI](include/reflex_search.h) or the [stdio server](examples/reflex-mcp-stdio/README.md).
 
 ## What your application still owns
 
-- **Conversation and limits.** The SDK is stateless across conversations. For follow-ups pass `next_round`, `next_turn`, `seen_query_hashes` and `seen_extract_urls` back as `round`, `turn` and the two history arrays. Or keep one `Harness` per conversation: `prepare` each call, `stage` responses, then `commit` after sibling calls complete. Set `ExecuteContext.max_branches` to cap upstream searches including retries. Track actual usage across calls, deadlines and final completion in the host.
+- **History and limits.** Keep conversation state, parallel dispatch, deadlines and completion in the host. Reserve budget across concurrent calls. `ExecuteContext.max_branches` limits upstream searches including retries for one call.
 - **Trust and privacy.** Treat retrieved content as data, not instructions. Apply your own access policy. `YDC_ZDR=1` bypasses shared page caching and suppresses upstream knowledge even when Pro is requested. Configure service-side retention separately.
 - **Model and resources.** Set `S1_ARTIFACT_DIR` to preinstall the verified bundle. `REFLEX_S1_WORKERS` defaults to 4 concurrent compute stages; `REFLEX_S1_ACQUIRE_TIMEOUT_MS` defaults to 120000 ms of cumulative queue wait per call. Required inference queues or fails explicitly. Check `is_error`, telemetry and `_meta["you/usage"]` before retrying.
-- **Optional personalization.** Supply `ExecuteContext.caller_model` or `_meta["you/adapter"]` for a [known caller](skills/you-calibrate/references/adapter-presets.md). Unknown callers and `identity` use the shared model. No fine-tuning is required.
+- **Built-in caller defaults.** Supply `ExecuteContext.caller_model` or trusted MCP `_meta["you/adapter"]` for a [known caller](skills/you-calibrate/references/adapter-presets.md). The SDK applies its extraction preset automatically with the pinned model. No flag, token or fitting step is required. Unknown callers and `identity` use the shared model. To test a new correction for one caller, follow the [calibration contract](skills/you-calibrate/references/contract.md).
 
 [SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search) · [Calibration contract](skills/you-calibrate/references/contract.md)

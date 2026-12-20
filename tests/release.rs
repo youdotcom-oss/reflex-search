@@ -26,12 +26,54 @@ fn bundled_skill_documents_the_actual_calibration_contract() {
         assert!(contract.contains(term));
     }
     assert!(read_skill_file("skill://you-calibrate/scripts/audit.py").is_some());
+    let example = contract
+        .split("```json\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let input: reflex_search::schemas::CalibrateInput = serde_json::from_str(example).unwrap();
+    assert_eq!(input.caller_model.as_deref(), Some("reader-v1"));
+    assert_eq!(
+        input.cases[1].split,
+        reflex_search::schemas::CalibrationSplit::Validation
+    );
+    for case in input.cases {
+        let doc: reflex_search::judge::DocToScore = serde_json::from_str(&case.text).unwrap();
+        assert!(doc.extracted && !doc.markdown.is_empty());
+    }
+}
+
+#[test]
+fn web_skill_examples_use_atomic_inputs() {
+    use reflex_search::{
+        schemas::{FanoutExtractInput, FanoutSearchInput},
+        skills::read_skill_file,
+    };
+    let skill = read_skill_file("skill://you-web/SKILL.md").unwrap();
+    let mut examples = skill
+        .split("```json\n")
+        .skip(1)
+        .map(|s| s.split("```").next().unwrap());
+    let search: FanoutSearchInput = serde_json::from_str(examples.next().unwrap()).unwrap();
+    assert!(!search.search.query.is_empty() && !search.intent.is_empty());
+    let extract: FanoutExtractInput = serde_json::from_str(examples.next().unwrap()).unwrap();
+    assert_eq!(extract.requests.len(), 1);
+    assert!(!extract.requests[0].document_intent.is_empty());
+    assert!(examples.next().is_none());
 }
 
 #[test]
 fn calibration_advertises_only_model_cases_and_nullable_output() {
     let c = reflex_search::tool_specs::canonical_calibrate_contract();
     assert_eq!(c.input_schema["required"], json!(["target", "cases"]));
+    let properties = &c.input_schema["properties"];
+    assert_eq!(properties["caller_model"]["type"], "string");
+    assert_eq!(
+        properties["cases"]["items"]["properties"]["split"]["enum"],
+        json!(["fit", "validation"])
+    );
     assert_eq!(
         c.input_schema["properties"]["target"]["enum"],
         json!(["worth_reading", "extract_relevance"])
@@ -71,17 +113,54 @@ fn download_plan_contains_the_complete_model_bundle() {
 }
 
 #[test]
-fn host_progress_floor_also_applies_to_identity() {
-    let args = json!({"intent":"Rust compiler versions", "round":1,"sub_queries":[{"query":"rust releases"}]});
-    let ctx = PlanContext {
-        host_round: Some(3),
-        adapter_token: Some("identity".into()),
-        ..Default::default()
-    };
-    let SearchPlanOutcome::Ready { state } = search_plan(None, args, ctx) else {
-        panic!("search not planned")
-    };
-    assert_eq!(state.round, 3);
+fn single_query_defaults_and_retry_budget_agree_across_entry_points() {
+    let raw = json!({"query":"\"exact phrase\" source"});
+    let prep = reflex_search::search::prepare_fanout_sub_query(
+        &serde_json::from_value(raw.clone()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(prep.body["count"], 5);
+    for limit in [1, 2] {
+        let mut args = raw.clone();
+        args["intent"] = json!("verify the exact phrase");
+        let SearchPlanOutcome::Ready { state } = search_plan(
+            None,
+            args,
+            PlanContext {
+                max_branches: Some(limit),
+                ..Default::default()
+            },
+        ) else {
+            panic!("plan rejected")
+        };
+        let [query] = state.branches.as_slice() else {
+            panic!("expected one query")
+        };
+        assert_eq!(query.primary_body, prep.body);
+        assert_eq!(query.relaxed_fallback_body.is_some(), limit == 2);
+    }
+}
+
+#[test]
+fn retired_search_progress_is_rejected() {
+    for key in [
+        "round",
+        "turn",
+        "turns_remaining",
+        "seen_query_hashes",
+        "perceived_difficulty",
+        "sub_queries",
+    ] {
+        let mut args = json!({"intent":"Rust compiler versions","query":"rust releases"});
+        args[key] = json!(1);
+        assert!(
+            matches!(
+                search_plan(None, args, PlanContext::default()),
+                SearchPlanOutcome::Error { .. }
+            ),
+            "{key}"
+        );
+    }
 }
 
 #[test]
@@ -98,6 +177,28 @@ fn non_model_catalog_cannot_reactivate_old_policy_or_resign_it() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn muse_callers_default_to_identity_even_with_a_nonidentity_consensus() {
+    let fp = reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT;
+    let cal = json!({"encoder_fingerprint":fp,"consensus_shift":{
+        "v":1,"kid":"k1","encoder_fingerprint":fp,"preset_slug":"shared",
+        "extract_relevance":{"delta_b":0.08}
+    }});
+    let route = |name| resolve(Some(&cal), Some(name), None, None, None, "test", "k1");
+    assert!(!route("unknown").adapter.unwrap().is_identity());
+    for name in [
+        "muse-ember-1.0",
+        "muse-ember-1.1",
+        "muse-spark-1.3",
+        "muse-wonder-1.0",
+        "you/muse-ember-1.1",
+    ] {
+        let r = route(name);
+        assert!(r.explicit && !r.stale && r.warning.is_none(), "{name}");
+        assert!(r.adapter.unwrap().is_identity(), "{name}");
+    }
 }
 
 #[test]

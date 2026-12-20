@@ -1,30 +1,21 @@
 # Search Parameter Controls
 
-Use `you-search` controls to set application policy and user preferences without putting them in the model prompt. The model can vary each search in `sub_queries[]`. The host can override settings for **every branch of one call**, including retries. Send persistent preferences again on subsequent calls.
+Put per-query controls beside `query` and `intent`. The host can override them for one call including retries. Resend persistent preferences on each call.
 
-This guide covers the Reflex SDK and its reference MCP server. For a remote server, inspect `tools/list` first. Look for `intent` and `sub_queries` in the `you-search` input schema. A server accepting a single `query` uses a [different request format](integration-guide.md#migrate-an-existing-integration).
+For a remote server inspect `tools/list` first. Reflex requires both `query` and `intent`. A `query` alone does not identify the [Atomic Field contract](integration-guide.md).
 
 ## Example: apply one policy to two searches
 
-These are the `params` of an MCP `tools/call` request. The model supplies `arguments`. The host adds `_meta` **beside** `arguments`, not inside it.
+For two independent searches, attach the same trusted `_meta` to each MCP `tools/call`. Here are the first call's parameters:
 
 ```json
 {
   "name": "you-search",
   "arguments": {
-    "intent": "Find engineers at Stripe in London and recent news about its UK operations.",
-    "sub_queries": [
-      {
-        "query": "engineers at \"Stripe\" in \"London\"",
-        "count": 10,
-        "knowledge": {"mode": "pro", "count": 20}
-      },
-      {
-        "query": "Stripe UK operations news",
-        "freshness": "month",
-        "count": 3
-      }
-    ]
+    "intent": "Find engineers at Stripe in London",
+    "query": "engineers at Stripe in London",
+    "count": 10,
+    "knowledge": {"mode": "pro", "count": 20}
   },
   "_meta": {
     "com.you.com/search": {
@@ -37,6 +28,8 @@ These are the `params` of an MCP `tools/call` request. The model supplies `argum
 }
 ```
 
+For the second call, use `query: Stripe UK operations news`, an intent asking for recent news, `freshness: month` and `count: 3`. Omit model knowledge settings.
+
 | Effective setting | Engineers | News |
 | --- | --- | --- |
 | Country and SafeSearch | `GB`, `strict` | `GB`, `strict` |
@@ -44,13 +37,13 @@ These are the `params` of an MCP `tools/call` request. The model supplies `argum
 | Knowledge | Pro, up to 2 rows per list | Standard; list count ignored |
 | Freshness | Unspecified | `month` |
 
-An override **replaces** a value; it is not a maximum. To allow fewer than five results but never more, validate or clamp each branch in the host instead. `count` does not limit the number of searches, total cost or final ranked evidence items.
+Overrides replace values, rather than setting maxima. For a ceiling, validate or clamp each request in the host. `count` does not cap total cost or evidence items.
 
 ## Choose who controls each field
 
 ### Model-facing only
 
-These fields belong in `arguments.sub_queries[]`. They are not accepted as search overrides.
+These fields belong directly in `arguments`, not in overrides.
 
 | Field | Use |
 | --- | --- |
@@ -58,15 +51,15 @@ These fields belong in `arguments.sub_queries[]`. They are not accepted as searc
 | `freshness` | `day`, `week`, `month`, `year` or `YYYY-MM-DDtoYYYY-MM-DD`. |
 | `offset` | Page offset, 0–9. Skips `offset × count` results using the effective count. |
 
-The shared `intent` describes what the evidence must establish. Difficulty, turn, round and history fields guide the [research loop](integration-guide.md); they are not search overrides either.
+`intent` describes what the evidence must establish. It is not a host override.
 
 ### Hybrid: model or host
 
-The model can set these per branch. A trusted host value takes precedence.
+A trusted host value takes precedence over the model's value.
 
 | Field | Values and behavior | HTTP header |
 | --- | --- | --- |
-| `count` | Default 10 per section. 1–50 with highlights, otherwise 1–100. | `X-Search-Count` |
+| `count` | Default 5 per section. 1–50 with highlights, otherwise 1–100. | `X-Search-Count` |
 | `extraction` | `highlights` (default), `none` for snippets, or `full_page`. | `X-Search-Extraction` |
 | `extraction_source` | `blend`, `cache` or `fetch`. Requires `full_page`. | `X-Search-Extraction-Source` |
 | `knowledge` | Object with optional `mode` (`standard` by default, `pro` or `off`) and `count` (1–25, default 10 per Pro list). The two fields merge independently. | `X-Search-Knowledge` for mode, `X-Search-Knowledge-Count` for rows |
@@ -74,7 +67,7 @@ The model can set these per branch. A trusted host value takes precedence.
 | `safesearch` | `off`, `moderate` or `strict`. | `X-Search-Safesearch` |
 | `crawl_timeout` | 1–60 seconds, default 10. Forwarded only for `full_page`. | `X-Search-Crawl-Timeout` |
 
-`full_page` changes what Reflex retrieves upstream. The model still receives ranked evidence, not a full document. Use `you-extract` for focused passages or the raw API for complete content.
+`full_page` changes what Reflex retrieves upstream. The model still receives selected passages, not a full document. Use `you-extract` for focused passages or the raw API for complete content.
 
 ### Host-only structured fields
 
@@ -93,11 +86,11 @@ These fields appear in the override schema, not the model's input schema.
 2. **Embedded SDK:** Set `ExecuteContext.search_overrides` in Rust or `context.search_overrides` in a C ABI execution request. Use the same object as the value of `com.you.com/search`.
 3. **HTTP integration:** If supported by the service, pass trusted `X-Search-*` headers through `ExecuteAuth::Detailed.headers` (`auth.headers` in JSON). Use comma-separated domain names in headers and arrays in JSON. Stdio has no HTTP headers.
 
-For each field, **trusted HTTP headers win over MCP metadata or SDK context, then model arguments, then defaults**. For example, `X-Search-Count: 4` changes both branches above to 4. Privacy restrictions still apply: zero data retention (ZDR) suppresses knowledge even when the host requests Pro.
+**Trusted HTTP headers win over MCP metadata or SDK context, then model arguments, then defaults.** ZDR suppresses knowledge even when the host requests Pro.
 
 ## Avoid common integration mistakes
 
 - **Visibility is not enforcement.** An override does not hide a hybrid field. To offer fewer model controls, narrow the schema shown to the model and validate generated arguments against that subset before dispatch. Never promote model arguments or untrusted client headers into trusted overrides.
 - **Check inline filters.** `site:`, `lang:` and `loc:` can express preferences inside `query`. Explicit host values replace the corresponding derived filters. Search filters do not authorize URLs for `you-extract`; enforce access policy separately.
-- **Check domain conflicts.** Each list accepts up to 500 domains. Nonempty includes (including effective `site:` filters) conflict with exclusions or boosts. Without a host exclusion override, round-wide `arguments.exclude_domains` merges with branch exclusions except on `site:` queries.
-- **Inspect warnings as well as errors.** An invalid branch can be skipped while valid siblings run. Identical effective searches can also collapse into one branch. For example, a host country override makes otherwise identical `loc:de` and `loc:us` queries equivalent.
+- **Check domain conflicts.** Each list accepts up to 500 domains. Includes (including effective `site:` filters) conflict with exclusions or boosts.
+- Inspect warnings and tool errors independently for each call.

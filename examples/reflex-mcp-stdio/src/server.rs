@@ -1,24 +1,17 @@
-//! Thin `rmcp` MCP transport shell over `youdotcom-reflex-search`'s pooled [`ReflexRuntime`].
+//! MCP framing and host access checks over a shared SDK runtime.
 
 use crate::skills_ext::{
     get_reflex_skill, list_reflex_skills, read_reflex_skill_directory, read_reflex_skill_resource,
     skill_listed_resources,
 };
 use reflex_search::{
-    adapter::{
-        list_reflex_adapter_resources, read_reflex_adapter_resource_with_artifact,
-        resolve_adapter_active_kid, resolve_adapter_hmac_secret,
-    },
+    adapter::list_reflex_adapter_resources,
     pipeline::ToolWireResponse,
-    runtime::{
-        DEFAULT_S1_ACQUIRE_TIMEOUT_MS, DEFAULT_S1_MAX_CONCURRENCY, ExecuteContext, ExecuteRequest,
-        ReflexRuntime, RuntimeConfig,
-    },
-    s1_engine::S1Engine,
+    runtime::{ExecuteContext, ExecuteRequest, ReflexRuntime},
     search::SEARCH_META_KEY,
     tool_specs::{
         ToolProjection, YOU_CALIBRATE_TOOL_NAME, YOU_EXTRACT_TOOL_NAME, YOU_SEARCH_TOOL_NAME,
-        canonical_calibrate_contract, canonical_extract_contract, canonical_search_contract,
+        project_tool_contracts,
     },
 };
 use rmcp::{
@@ -33,146 +26,38 @@ use rmcp::{
     },
     service::RequestContext,
 };
-use serde_json::{Value, json};
-use std::sync::Arc;
+use serde_json::Value;
+use std::sync::LazyLock;
 
-#[derive(Clone, Debug)]
-pub struct ReflexConfig {
-    pub ydc_api_key: String,
-    pub search_api_url: String,
-    pub extract_api_url: String,
-    pub client_info: String,
-    pub zdr_bypass: bool,
-    pub adapter_token: Option<String>,
-    pub adapter_preset: Option<String>,
-}
-
-impl Default for ReflexConfig {
-    fn default() -> Self {
-        Self {
-            ydc_api_key: String::new(),
-            search_api_url: "https://ydc-index.io/v1/search".to_string(),
-            extract_api_url: "https://ydc-index.io/v1/extract".to_string(),
-            client_info: concat!("reflex-mcp-stdio/", env!("CARGO_PKG_VERSION")).to_string(),
-            zdr_bypass: false,
-            adapter_token: None,
-            adapter_preset: None,
-        }
-    }
-}
-
-impl ReflexConfig {
-    pub fn from_env() -> Self {
-        let mut cfg = Self::default();
-        if let Ok(k) = std::env::var("YDC_API_KEY") {
-            cfg.ydc_api_key = k.trim().to_string();
-        }
-        if let Ok(u) = std::env::var("YDC_SEARCH_API_URL")
-            && !u.trim().is_empty()
-        {
-            cfg.search_api_url = u.trim().to_string();
-        }
-        if let Ok(u) = std::env::var("YDC_EXTRACT_API_URL")
-            && !u.trim().is_empty()
-        {
-            cfg.extract_api_url = u.trim().to_string();
-        }
-        if let Ok(ci) = std::env::var("YDC_CLIENT_INFO")
-            && !ci.trim().is_empty()
-        {
-            cfg.client_info = ci.trim().to_string();
-        }
-        if let Ok(z) = std::env::var("YDC_ZDR") {
-            let zt = z.trim().to_ascii_lowercase();
-            cfg.zdr_bypass = zt == "1" || zt == "true";
-        }
-        if let Ok(tok) = std::env::var("REFLEX_ADAPTER")
-            && !tok.trim().is_empty()
-        {
-            cfg.adapter_token = Some(tok.trim().to_string());
-        }
-        if let Ok(preset) = std::env::var("REFLEX_ADAPTER_PRESET")
-            && !preset.trim().is_empty()
-        {
-            cfg.adapter_preset = Some(preset.trim().to_string());
-        }
-        cfg
-    }
-}
+static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
+    serde_json::from_value(project_tool_contracts(ToolProjection::Mcp, true))
+        .expect("valid SDK MCP contracts")
+});
 
 #[derive(Clone)]
 pub struct ReflexMcpServer {
-    pub config: ReflexConfig,
-    pub s1_engine: Option<Arc<S1Engine>>,
     pub runtime: ReflexRuntime,
 }
 
-fn build_search_tool() -> Tool {
-    serde_json::from_value(canonical_search_contract().project(ToolProjection::Mcp))
-        .expect("valid MCP tool")
-}
-
-fn build_extract_tool() -> Tool {
-    serde_json::from_value(canonical_extract_contract().project(ToolProjection::Mcp))
-        .expect("valid MCP tool")
-}
-
-fn build_calibrate_tool() -> Tool {
-    serde_json::from_value(canonical_calibrate_contract().project(ToolProjection::Mcp))
-        .expect("valid MCP tool")
-}
-
 fn wire_to_call_result(w: ToolWireResponse) -> CallToolResult {
-    let blocks: Vec<ContentBlock> = w.content.into_iter().map(ContentBlock::text).collect();
-    if w.is_error {
+    let blocks = w.content.into_iter().map(ContentBlock::text).collect();
+    let mut result = if w.is_error {
         CallToolResult::error(blocks)
     } else {
-        let mut res = CallToolResult::success(blocks);
-        res.structured_content = w.structured_content;
-        if let Some(m) = w.meta {
-            res.meta = Some(MetaObject(m));
-        }
-        res
-    }
+        CallToolResult::success(blocks)
+    };
+    result.structured_content = w.structured_content;
+    result.meta = w.meta.map(MetaObject);
+    result
 }
 
-impl ReflexMcpServer {
-    pub fn new(config: ReflexConfig, s1_engine: Option<Arc<S1Engine>>) -> Self {
-        let default_api_key = {
-            let trimmed = config.ydc_api_key.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        };
-        let rt_cfg = RuntimeConfig {
-            model_dir: None,
-            disable_s1: s1_engine.is_none(),
-            search_url: config.search_api_url.clone(),
-            extract_url: config.extract_api_url.clone(),
-            default_api_key,
-            client_info: config.client_info.clone(),
-            timeout_ms: 110_000,
-            default_adapter_token: config.adapter_token.clone(),
-            default_adapter_preset: config.adapter_preset.clone(),
-            default_zdr_bypass: config.zdr_bypass,
-            s1_max_concurrency: DEFAULT_S1_MAX_CONCURRENCY,
-            s1_acquire_timeout_ms: DEFAULT_S1_ACQUIRE_TIMEOUT_MS,
-        };
-        let runtime = ReflexRuntime::with_engine(rt_cfg, s1_engine.clone())
-            .expect("build ReflexRuntime for ReflexMcpServer");
-        Self {
-            config,
-            s1_engine,
-            runtime,
-        }
-    }
-
-    pub async fn handle_you_calibrate(&self, raw_args: Value) -> CallToolResult {
-        if self.config.ydc_api_key.trim().is_empty() {
-            return CallToolResult::error(vec![ContentBlock::text(
-                "Error: Authentication required. you-calibrate requires a valid You.com API key.",
-            )]);
-        }
-        wire_to_call_result(self.runtime.calibrate(raw_args).await.into_wire())
-    }
+fn tool(name: &str) -> Option<&'static Tool> {
+    let canonical = match name {
+        "reflex-search" => YOU_SEARCH_TOOL_NAME,
+        "reflex-extract" => YOU_EXTRACT_TOOL_NAME,
+        other => other,
+    };
+    TOOLS.iter().find(|t| t.name == canonical)
 }
 
 impl ServerHandler for ReflexMcpServer {
@@ -189,12 +74,7 @@ impl ServerHandler for ReflexMcpServer {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        match name {
-            YOU_SEARCH_TOOL_NAME | "reflex-search" => Some(build_search_tool()),
-            YOU_EXTRACT_TOOL_NAME | "reflex-extract" => Some(build_extract_tool()),
-            YOU_CALIBRATE_TOOL_NAME => Some(build_calibrate_tool()),
-            _ => None,
-        }
+        tool(name).cloned()
     }
 
     async fn list_tools(
@@ -202,17 +82,7 @@ impl ServerHandler for ReflexMcpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        #[allow(clippy::field_reassign_with_default)]
-        let res = {
-            let mut r = ListToolsResult::default();
-            r.tools = vec![
-                build_search_tool(),
-                build_extract_tool(),
-                build_calibrate_tool(),
-            ];
-            r
-        };
-        Ok(res)
+        Ok(ListToolsResult::with_all_items(TOOLS.clone()))
     }
 
     async fn list_skills(
@@ -244,7 +114,7 @@ impl ServerHandler for ReflexMcpServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        let mut resources: Vec<Resource> = list_reflex_adapter_resources()
+        let resources = list_reflex_adapter_resources()
             .into_iter()
             .map(|d| {
                 Resource::new(d.uri, d.name)
@@ -252,15 +122,9 @@ impl ServerHandler for ReflexMcpServer {
                     .with_description(d.description)
                     .with_mime_type(d.mime_type)
             })
+            .chain(skill_listed_resources())
             .collect();
-        resources.extend(skill_listed_resources());
-        #[allow(clippy::field_reassign_with_default)]
-        let res = {
-            let mut r = ListResourcesResult::default();
-            r.resources = resources;
-            r
-        };
-        Ok(res)
+        Ok(ListResourcesResult::with_all_items(resources))
     }
 
     async fn read_resource(
@@ -271,20 +135,12 @@ impl ServerHandler for ReflexMcpServer {
         if let Some(skill_res) = read_reflex_skill_resource(&request.uri) {
             return Ok(ReadResourceResponse::Complete(skill_res));
         }
-        let secret = resolve_adapter_hmac_secret();
-        let kid = resolve_adapter_active_kid();
-        let art_cal = self
-            .s1_engine
-            .as_deref()
-            .map(S1Engine::artifact_calibration);
-        let Some((uri, mime, text)) =
-            read_reflex_adapter_resource_with_artifact(art_cal, &request.uri, &secret, &kid)
-        else {
-            return Err(McpError::resource_not_found(
-                format!("Unknown resource '{}'", request.uri),
-                None,
-            ));
-        };
+        let (uri, mime, text) = self
+            .runtime
+            .read_adapter_resource(&request.uri)
+            .ok_or_else(|| {
+                McpError::resource_not_found(format!("Unknown resource '{}'", request.uri), None)
+            })?;
         Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
             vec![ResourceContents::text(text, uri).with_mime_type(mime)],
         )))
@@ -295,57 +151,49 @@ impl ServerHandler for ReflexMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let raw_args = request
-            .arguments
-            .map(Value::Object)
-            .unwrap_or_else(|| json!({}));
-        let meta = |name: &str| {
+        let name = tool(&request.name)
+            .ok_or_else(|| {
+                McpError::invalid_params(format!("Unknown tool '{}'", request.name), None)
+            })?
+            .name
+            .as_ref();
+        let error = |message| {
+            CallToolResponse::Complete(CallToolResult::error(vec![ContentBlock::text(message)]))
+        };
+        if name == YOU_CALIBRATE_TOOL_NAME && !self.runtime.has_default_api_key() {
+            return Ok(error(
+                "Error: Authentication required. you-calibrate requires a valid You.com API key."
+                    .to_owned(),
+            ));
+        }
+        let meta = |key: &str| {
             request
                 .meta
                 .as_ref()
-                .and_then(|m| m.0.get(name))
-                .or_else(|| context.meta.get(name))
+                .and_then(|m| m.0.get(key))
+                .or_else(|| context.meta.get(key))
         };
         let mut ctx = ExecuteContext {
             meta_adapter: meta("you/adapter")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(str::to_owned),
-            host_round: meta("you/host_round")
-                .and_then(Value::as_u64)
-                .and_then(|n| u8::try_from(n).ok())
-                .filter(|n| *n > 0),
             ..Default::default()
         };
-        if matches!(
-            request.name.as_ref(),
-            YOU_SEARCH_TOOL_NAME | "reflex-search"
-        ) && let Some(value) = meta(SEARCH_META_KEY)
+        if name == YOU_SEARCH_TOOL_NAME
+            && let Some(value) = meta(SEARCH_META_KEY)
         {
             ctx.search_overrides = match serde_json::from_value(value.clone()) {
                 Ok(v) => v,
-                Err(err) => {
-                    return Ok(CallToolResponse::Complete(CallToolResult::error(vec![
-                        ContentBlock::text(format!("Invalid {SEARCH_META_KEY} override: {err}")),
-                    ])));
-                }
+                Err(err) => return Ok(error(format!("Invalid {SEARCH_META_KEY} override: {err}"))),
             };
         }
-        match request.name.as_ref() {
-            YOU_SEARCH_TOOL_NAME | "reflex-search" | YOU_EXTRACT_TOOL_NAME | "reflex-extract" => {
-                let mut req = ExecuteRequest::new(request.name.as_ref(), raw_args);
-                req.context = Some(ctx);
-                Ok(CallToolResponse::Complete(wire_to_call_result(
-                    self.runtime.execute(req).await.into_wire(),
-                )))
-            }
-            YOU_CALIBRATE_TOOL_NAME => Ok(CallToolResponse::Complete(
-                self.handle_you_calibrate(raw_args).await,
-            )),
-            other => Err(McpError::invalid_params(
-                format!("Unknown tool '{other}'"),
-                None,
-            )),
-        }
+        let mut req =
+            ExecuteRequest::new(name, Value::Object(request.arguments.unwrap_or_default()));
+        req.context = Some(ctx);
+        let response = self.runtime.execute(req).await;
+        Ok(CallToolResponse::Complete(wire_to_call_result(
+            response.into_wire(),
+        )))
     }
 }

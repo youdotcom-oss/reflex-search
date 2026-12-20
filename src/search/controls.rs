@@ -1,7 +1,7 @@
 //! Trusted per-request search settings. Never deserialize these from tool arguments.
 use super::{SUPPORTED_COUNTRIES, SUPPORTED_LANGUAGES};
 use crate::schemas::{
-    ExtractionSource, FanoutSearchInput, KnowledgeQuery, SafesearchMode, SearchExtractionMode,
+    ExtractionSource, FanoutSubQueryInput, KnowledgeQuery, SafesearchMode, SearchExtractionMode,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -129,40 +129,27 @@ impl SearchOverrides {
         Ok(())
     }
 
-    pub(crate) fn apply(&self, input: &mut FanoutSearchInput) -> Result<(), String> {
+    pub(crate) fn apply(&self, sub: &mut FanoutSubQueryInput) -> Result<(), String> {
         self.validate()?;
-        let shared = input.exclude_domains.take().unwrap_or_default();
-        for sub in &mut input.sub_queries {
-            sub.count = self.count.or(sub.count);
-            sub.extraction = self.extraction.or(sub.extraction);
-            sub.extraction_source = if matches!(
-                self.extraction,
-                Some(SearchExtractionMode::None | SearchExtractionMode::Highlights)
-            ) {
-                None
-            } else {
-                self.extraction_source.or(sub.extraction_source)
-            };
-            sub.crawl_timeout = self.crawl_timeout.or(sub.crawl_timeout);
-            sub.safesearch = self.safesearch.or(sub.safesearch);
-            if let Some(host) = self.knowledge {
-                let k = sub.knowledge.get_or_insert_default();
-                k.mode = host.mode.or(k.mode);
-                k.count = host.count.or(k.count);
-            }
-            if let Some(excluded) = &self.exclude_domains {
-                sub.exclude_domains = Some(excluded.clone());
-            } else if !shared.is_empty() && !sub.query.to_ascii_lowercase().contains("site:") {
-                let domains = sub.exclude_domains.get_or_insert_default();
-                for domain in &shared {
-                    if !domains.contains(domain) {
-                        domains.push(domain.clone());
-                    }
-                    if domains.len() > 500 {
-                        return Err("Combined exclude_domains exceeds 500 domains".into());
-                    }
-                }
-            }
+        sub.count = self.count.or(sub.count);
+        sub.extraction = self.extraction.or(sub.extraction);
+        sub.extraction_source = if matches!(
+            self.extraction,
+            Some(SearchExtractionMode::None | SearchExtractionMode::Highlights)
+        ) {
+            None
+        } else {
+            self.extraction_source.or(sub.extraction_source)
+        };
+        sub.crawl_timeout = self.crawl_timeout.or(sub.crawl_timeout);
+        sub.safesearch = self.safesearch.or(sub.safesearch);
+        if let Some(host) = self.knowledge {
+            let k = sub.knowledge.get_or_insert_default();
+            k.mode = host.mode.or(k.mode);
+            k.count = host.count.or(k.count);
+        }
+        if let Some(excluded) = &self.exclude_domains {
+            sub.exclude_domains = Some(excluded.clone());
         }
         Ok(())
     }

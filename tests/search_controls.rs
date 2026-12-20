@@ -5,11 +5,9 @@ use serde_json::json;
 
 fn plan(controls: serde_json::Value, sub: serde_json::Value) -> SearchPlanOutcome {
     let ctx = serde_json::from_value(json!({"search_overrides":controls})).unwrap();
-    search_plan(
-        None,
-        json!({"intent":"Find filings","sub_queries":[sub]}),
-        ctx,
-    )
+    let mut args = sub;
+    args["intent"] = json!("Find filings");
+    search_plan(None, args, ctx)
 }
 
 #[test]
@@ -60,7 +58,7 @@ fn privacy_wins_over_pro_on_primary_and_retry() {
     .unwrap();
     let SearchPlanOutcome::Ready { state } = search_plan(
         None,
-        json!({"intent":"Find records","sub_queries":[{"query":"\"example\" jobs"}]}),
+        json!({"intent":"Find records","query":"\"example\" jobs"}),
         ctx,
     ) else {
         panic!()
@@ -74,11 +72,11 @@ fn privacy_wins_over_pro_on_primary_and_retry() {
 #[test]
 fn host_controls_reach_every_primary_and_relaxed_request() {
     let ctx=serde_json::from_value(json!({"search_overrides":{"language":"EN-GB","country":"GB","include_domains":["example.org"],"count":60,"extraction":"full_page","extraction_source":"blend","crawl_timeout":22,"knowledge":{"mode":"pro"},"safesearch":"strict"}})).unwrap();
-    let args = json!({"intent":"Find Oslo firms", "sub_queries":[{"query":"\"firm one\" site:other.org lang:fr loc:us","count":1,"knowledge":{"count":2},"safesearch":"off"},{"query":"\"firm two\"","knowledge":{"mode":"off","count":2}}]});
+    let args = json!({"intent":"Find Oslo firms","query":"\"firm one\" site:other.org lang:fr loc:us","count":1,"knowledge":{"mode":"off","count":2},"safesearch":"off"});
     let SearchPlanOutcome::Ready { state } = search_plan(None, args, ctx) else {
         panic!("invalid plan")
     };
-    assert_eq!(state.branches.len(), 2);
+    assert_eq!(state.branches.len(), 1);
     for b in &state.branches {
         for body in [&b.primary_body, b.relaxed_fallback_body.as_ref().unwrap()] {
             assert_eq!(body["count"], 60);
@@ -95,24 +93,23 @@ fn host_controls_reach_every_primary_and_relaxed_request() {
 
 #[test]
 fn effective_controls_distinguish_same_text_and_respect_host_policy() {
-    let args = json!({"intent":"Compare markets", "sub_queries":[{"query":"Acme loc:de"},{"query":"Acme loc:us"},{"query":"Acme loc:us"}]});
-    let SearchPlanOutcome::Ready { state } =
-        search_plan(None, args.clone(), PlanContext::default())
-    else {
-        panic!()
+    let key = |q, ctx| {
+        let SearchPlanOutcome::Ready { state } = plan(ctx, json!({"query":q})) else {
+            panic!()
+        };
+        state.branches[0].q_hash.clone()
     };
-    assert_eq!(state.branches.len(), 2);
-    assert_ne!(state.branches[0].q_hash, state.branches[1].q_hash);
-    let ctx = serde_json::from_value(json!({"search_overrides":{"country":"FR"}})).unwrap();
-    let SearchPlanOutcome::Ready { state } = search_plan(None, args, ctx) else {
-        panic!()
-    };
-    assert_eq!(state.branches.len(), 1);
+    let (a, b) = ("Acme loc:de", "Acme loc:us");
+    assert_ne!(key(a, json!({})), key(b, json!({})));
+    assert_eq!(
+        key(a, json!({"country":"FR"})),
+        key(b, json!({"country":"FR"}))
+    );
 }
 
 #[test]
 fn pro_lists_survive_the_first_search_and_reduction() {
-    let args = json!({"intent":"Find people and companies in Oslo", "sub_queries":[{"query":"engineers in Oslo", "knowledge":{"mode":"pro","count":2}}]});
+    let args = json!({"intent":"Find people and companies in Oslo","query":"engineers in Oslo","knowledge":{"mode":"pro","count":2}});
     let SearchPlanOutcome::Ready { state } = search_plan(None, args, PlanContext::default()) else {
         panic!("Pro must work on round one")
     };

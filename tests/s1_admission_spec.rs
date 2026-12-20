@@ -27,32 +27,11 @@ fn weights_dir() -> Option<PathBuf> {
     dir.join("model.safetensors").is_file().then_some(dir)
 }
 
-fn search_args(n_subs: usize) -> Value {
-    let subs: Vec<Value> = (0..n_subs)
-        .map(|i| json!({"query": format!("Switzerland SNB CPI inflation 2022 facet {i}")}))
-        .collect();
-    json!({
-        "intent": "What was Switzerland annual CPI inflation in 2022?",
-        "round": 1,
-        "sub_queries": subs,
-    })
+fn search_args() -> Value {
+    json!({"intent":"Find the Swiss inflation rate","query":"Swiss CPI inflation 2022"})
 }
-
-fn search_args_round2_hard(n_subs: usize) -> Value {
-    let subs: Vec<Value> = (0..n_subs)
-        .map(|i| json!({"query": format!("Switzerland SNB CPI inflation 2022 facet {i}")}))
-        .collect();
-    json!({
-        "intent": "What was Switzerland annual CPI inflation in 2022?",
-        "round": 2,
-        "perceived_difficulty": "hard",
-        "sub_queries": subs,
-    })
-}
-
 fn extract_args() -> Value {
     json!({
-        "round": 2,
         "requests": [
             {"url": "https://www.snb.ch/en/publications/annual-report-2022", "document_intent": "Switzerland annual CPI inflation 2022"}
         ]
@@ -150,6 +129,71 @@ async fn spawn_mock(block: bool) -> Mock {
     }
 }
 
+#[tokio::test]
+async fn atomic_search_skips_admission_but_extraction_still_requires_the_resident_model() {
+    let Some(dir) = weights_dir() else { return };
+    let mock = spawn_mock(false).await;
+    let original = runtime(&mock, dir, 1, 0).await;
+    let atomic = original.clone();
+    let permits = original.test_drain_s1_permits(1);
+    let result = atomic
+        .execute(ExecuteRequest::new(
+            "you-search",
+            json!({"query":"Swiss CPI", "intent":"Find inflation figures"}),
+        ))
+        .await;
+    assert!(!result.is_error, "{:?}", result.content);
+    assert_eq!(result.telemetry.searches_used, 1);
+    assert!(result.telemetry.s1_plan.is_none() && result.telemetry.s1_reduce.is_none());
+    assert_eq!(result.meta.unwrap()["you/reflex"]["used_s1"], false);
+    let request = || {
+        ExecuteRequest::new(
+            "you-extract",
+            json!({"requests": extract_args()["requests"]}),
+        )
+    };
+    let blocked = atomic.execute(request()).await;
+    assert!(blocked.is_error && blocked.telemetry.s1_degraded_concurrency);
+    drop(permits);
+    let extracted = atomic.execute(request()).await;
+    assert_eq!(extracted.meta.unwrap()["you/reflex"]["used_s1"], true);
+}
+
+#[tokio::test]
+async fn one_fetch_for_multiple_intents_preserves_citations_and_cache_identity() {
+    let mock = spawn_mock(false).await;
+    let rt = ReflexRuntime::with_engine(cfg(&mock, PathBuf::new(), 1, 0), None).unwrap();
+    let base = "https://www.snb.ch/en/publications/annual-report-2022";
+    let requests = json!([
+        {"url":format!("{base}#inflation"),"document_intent":"Find inflation"},
+        {"url":base,"document_intent":"Check year"},
+        {"url":format!("{base}#prices"),"document_intent":"Find prices"}
+    ]);
+    for expected_fetches in [1, 0] {
+        let out = rt
+            .execute(ExecuteRequest::new(
+                "you-extract",
+                json!({"requests": requests}),
+            ))
+            .await;
+        assert_eq!(mock.in_flight.load(Ordering::SeqCst), 1);
+        assert_eq!(out.telemetry.extract_urls_used, expected_fetches);
+        let docs = out.structured_content.unwrap();
+        assert_eq!(docs["documents_requested"], 3);
+        for i in 0..3 {
+            assert_eq!(
+                docs["results"][i]["document_intent"],
+                requests[i]["document_intent"]
+            );
+            assert_eq!(docs["results"][i]["url"], requests[i]["url"]);
+            assert_eq!(
+                out.telemetry.citations[i].url.as_deref(),
+                requests[i]["url"].as_str()
+            );
+        }
+    }
+}
+
 fn cfg(mock: &Mock, dir: PathBuf, workers: usize, budget_ms: u64) -> RuntimeConfig {
     RuntimeConfig {
         model_dir: Some(dir),
@@ -214,7 +258,7 @@ async fn resident_runtime_shares_warm_engine_and_admission_across_callers() {
     drop(held);
     let search = |rt: ReflexRuntime, model: &'static str| {
         tokio::spawn(async move {
-            let mut req = ExecuteRequest::new("you-search", search_args(1));
+            let mut req = ExecuteRequest::new("you-search", search_args());
             req.context = Some(reflex_search::runtime::ExecuteContext {
                 caller_model: Some(model.into()),
                 ..Default::default()
@@ -237,8 +281,7 @@ async fn resident_runtime_shares_warm_engine_and_admission_across_callers() {
         let result = task.await.unwrap();
         assert!(!result.is_error);
         assert_eq!(result.structured_content.unwrap()["adapter_applied"], model);
-        let stats = result.telemetry.s1_reduce.unwrap().stats;
-        assert_eq!((stats.state_passes, stats.prompt_passes), (3, 0));
+        assert!(result.telemetry.s1_reduce.is_none());
     }
     let engine = Arc::downgrade(runtime.s1_engine().unwrap());
     drop(runtime);
@@ -260,13 +303,12 @@ async fn permits_free_during_upstream_flight() {
     for _ in 0..calls {
         let rt = rt.clone();
         tasks.push(tokio::spawn(async move {
-            rt.execute(ExecuteRequest::new("you-search", search_args(2)))
+            rt.execute(ExecuteRequest::new("you-search", search_args()))
                 .await
         }));
     }
 
-    // Wait until every call's fan-out is in flight (2 sub-queries each).
-    let want = calls * 2;
+    let want = calls;
     let deadline = Instant::now() + Duration::from_secs(20);
     while mock.in_flight.load(Ordering::SeqCst) < want && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -300,7 +342,7 @@ async fn permits_free_during_upstream_flight() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn budget_exceeded_returns_error_not_unranked_evidence() {
+async fn budget_exceeded_returns_extraction_error_not_unscored_evidence() {
     let Some(dir) = weights_dir() else { return };
     let mock = spawn_mock(false).await;
     let rt = runtime(&mock, dir, 2, 150).await;
@@ -310,13 +352,12 @@ async fn budget_exceeded_returns_error_not_unranked_evidence() {
 
     let t0 = Instant::now();
     let r = rt
-        .execute(ExecuteRequest::new("you-search", search_args(2)))
+        .execute(ExecuteRequest::new("you-extract", extract_args()))
         .await;
     let elapsed = t0.elapsed();
     assert!(r.is_error, "saturation must not return unranked evidence");
     assert!(r.content[0].contains("Reflex Search admission timeout"));
-    assert_eq!(r.telemetry.searches_used, 2);
-    assert_eq!(r.telemetry.answered_searches, 2);
+    assert!(r.telemetry.s1_degraded_concurrency);
     assert!(r.telemetry.s1_reduce.is_none());
     assert!(r.structured_content.is_none());
     assert!(
@@ -334,7 +375,7 @@ async fn zero_budget_never_waits_but_takes_free_permit() {
     // Free permits + zero budget: a free permit is taken at zero cost, S1 ranks.
     let rt = runtime(&mock, dir.clone(), 2, 0).await;
     let r = rt
-        .execute(ExecuteRequest::new("you-search", search_args(2)))
+        .execute(ExecuteRequest::new("you-extract", extract_args()))
         .await;
     assert!(!r.is_error);
     assert!(
@@ -352,7 +393,7 @@ async fn zero_budget_never_waits_but_takes_free_permit() {
     assert_eq!(rt2.s1_available_permits(), 0);
     let t0 = Instant::now();
     let r = rt2
-        .execute(ExecuteRequest::new("you-search", search_args(2)))
+        .execute(ExecuteRequest::new("you-extract", extract_args()))
         .await;
     assert!(r.is_error && r.structured_content.is_none());
     assert!(r.telemetry.s1_reduce.is_none());
@@ -366,23 +407,22 @@ async fn zero_budget_never_waits_but_takes_free_permit() {
 /// 300 ms budget but free permits, reduce still ranks with S1 (flag false). Fails if the budget is a
 /// wall-clock deadline set at call start (the v0.5.11 bug).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn slow_upstream_free_permits_still_ranks_with_s1() {
+async fn slow_upstream_free_permits_still_score_extraction() {
     let Some(dir) = weights_dir() else { return };
     let mock = spawn_mock(true).await; // block responses
     let rt = runtime(&mock, dir, 4, 300).await;
     let rt2 = rt.clone();
     let handle = tokio::spawn(async move {
-        rt2.execute(ExecuteRequest::new("you-search", search_args(2)))
+        rt2.execute(ExecuteRequest::new("you-extract", extract_args()))
             .await
     });
 
-    // Wait for the fan-out (2 sub-queries) to be in flight.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while mock.in_flight.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+    while mock.in_flight.load(Ordering::SeqCst) < 1 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert!(
-        mock.in_flight.load(Ordering::SeqCst) >= 2,
+        mock.in_flight.load(Ordering::SeqCst) >= 1,
         "fan-out in flight"
     );
     assert_eq!(
@@ -425,11 +465,14 @@ async fn four_busy_slots_queue_both_deepseek_siblings_past_ten_seconds() {
         drop(held);
     };
     let (search, extract, ()) = tokio::join!(
-        run("you-search", search_args(2)),
+        run("you-search", search_args()),
         run("you-extract", extract_args()),
         release
     );
-    for r in [search, extract] {
+    assert!(!search.is_error && search.telemetry.s1_reduce.is_none());
+    assert_eq!(search.telemetry.s1_queue_ms, 0);
+    {
+        let r = extract;
         assert!(!r.is_error);
         assert!(r.telemetry.s1_queue_ms > 0);
         assert_eq!(r.meta.unwrap()["you/reflex"]["used_s1"], true);
@@ -440,78 +483,6 @@ async fn four_busy_slots_queue_both_deepseek_siblings_past_ten_seconds() {
         assert!(!r.telemetry.s1_degraded_concurrency);
     }
     assert_eq!(rt.s1_available_permits(), 4);
-}
-
-/// A timed-out plan must not dispatch unpruned queries.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn plan_timeout_stops_before_http() {
-    let Some(dir) = weights_dir() else { return };
-    let mock = spawn_mock(false).await;
-    let rt = runtime(&mock, dir, 1, 300).await;
-    let _held = rt.test_drain_s1_permits(1);
-    assert_eq!(rt.s1_available_permits(), 0);
-
-    let t0 = Instant::now();
-    // Over-ceiling Gate 1 needs a permit before dispatch.
-    let r = rt
-        .execute(ExecuteRequest::new("you-search", search_args(8)))
-        .await;
-    let elapsed = t0.elapsed();
-    assert!(r.is_error && r.telemetry.s1_plan_admission_degraded);
-    assert_eq!(mock.in_flight.load(Ordering::SeqCst), 0);
-    assert!(r.telemetry.s1_reduce.is_none());
-    assert!(
-        elapsed >= Duration::from_millis(280),
-        "plan must have waited ~budget, got {elapsed:?}"
-    );
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "reduce must not get a fresh budget (total ~300 ms), got {elapsed:?}"
-    );
-}
-
-/// Caller ceilings apply before reduction, including when reduction times out.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn policy_model_keeps_artifact_ceiling_through_runtime() {
-    use reflex_search::runtime::ExecuteContext;
-    let Some(dir) = weights_dir() else { return };
-    let mock = spawn_mock(false).await;
-
-    for (model, expected) in [
-        ("qwen3.8-flash", 8usize),
-        ("muse-wonder-1.0", 8),
-        ("ergo-1.0", 8),
-        ("deepseek-v4.1-flash", 8),
-    ] {
-        // S1 on (free permits).
-        let rt = runtime(&mock, dir.clone(), 4, 30_000).await;
-        let mut req = ExecuteRequest::new("you-search", search_args_round2_hard(8));
-        req.context = Some(ExecuteContext {
-            caller_model: Some(model.to_string()),
-            ..Default::default()
-        });
-        let r = rt.execute(req).await;
-        assert!(!r.is_error, "{model} S1-on");
-        assert_eq!(
-            r.telemetry.searches_used, expected,
-            "{model}: artifact ceiling with S1 on"
-        );
-
-        // Timeout preserves accounting but never manufactures evidence.
-        let rt2 = runtime(&mock, dir.clone(), 2, 0).await;
-        let _held = rt2.test_drain_s1_permits(2);
-        let mut req2 = ExecuteRequest::new("you-search", search_args_round2_hard(8));
-        req2.context = Some(ExecuteContext {
-            caller_model: Some(model.to_string()),
-            ..Default::default()
-        });
-        let r2 = rt2.execute(req2).await;
-        assert!(r2.is_error && r2.structured_content.is_none(), "{model}");
-        assert_eq!(
-            r2.telemetry.searches_used, expected,
-            "{model}: ceiling must not depend on admission"
-        );
-    }
 }
 
 /// ZDR and no-engine paths: no wait, flag false. Fails if either path waits or sets the flag.
@@ -530,7 +501,7 @@ async fn zdr_and_no_engine_no_wait_no_flag() {
     let _held = rt_no.test_drain_s1_permits(2);
     let t0 = Instant::now();
     let r = rt_no
-        .execute(ExecuteRequest::new("you-search", search_args(2)))
+        .execute(ExecuteRequest::new("you-search", search_args()))
         .await;
     assert!(!r.is_error);
     assert!(
@@ -542,7 +513,7 @@ async fn zdr_and_no_engine_no_wait_no_flag() {
     // ZDR with engine + drained permits + zero budget: must NOT wait or flag.
     let rt = runtime(&mock, dir, 2, 0).await;
     let _held = rt.test_drain_s1_permits(2);
-    let mut req = ExecuteRequest::new("you-search", search_args(2));
+    let mut req = ExecuteRequest::new("you-search", search_args());
     req.context = Some(reflex_search::runtime::ExecuteContext {
         zdr_bypass: Some(true),
         ..Default::default()
@@ -679,145 +650,29 @@ fn extract_reduce_old_mut_signature_still_works() {
     assert_eq!(docs, 1);
 }
 
-/// STATS: exact pass/token counts for a fixed input, identical across 16 concurrent calls, and
-/// fewer prompt passes on a warm cache. Fails if stats are missing, non-deterministic, or prompt
-/// caching regresses.
+/// Concurrent searches must not enqueue any neural work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn stats_exact_concurrent_identical_and_warm() {
     let Some(dir) = weights_dir() else { return };
     let mock = spawn_mock(false).await;
     let rt = runtime(&mock, dir, 4, 30_000).await;
 
-    // Cold reference call (warms the per-engine prompt cache).
-    let cold = rt
-        .execute(ExecuteRequest::new("you-search", search_args(2)))
-        .await
-        .telemetry
-        .s1_reduce
-        .expect("cold reduce perf")
-        .stats;
-    assert!(cold.state_passes > 0 && cold.state_tokens > 0);
-    assert!(cold.prompt_passes > 0, "cold call encodes prompts");
-
-    // 16 concurrent calls on the now-warm engine: per-call accounting must be identical (each
-    // call's thread-local stats reflect its own work, uncontaminated by the others).
     let mut tasks = Vec::new();
     for _ in 0..16 {
         let rt = rt.clone();
         tasks.push(tokio::spawn(async move {
-            rt.execute(ExecuteRequest::new("you-search", search_args(2)))
+            rt.execute(ExecuteRequest::new("you-search", search_args()))
                 .await
         }));
     }
-    let mut first: Option<reflex_search::s1_engine::S1StageStats> = None;
     for t in tasks {
         let r = t.await.unwrap();
         assert!(!r.is_error);
-        let stats = r.telemetry.s1_reduce.expect("reduce perf present").stats;
-        assert!(stats.state_passes > 0, "state passes recorded");
-        assert!(stats.state_tokens > 0, "state tokens recorded");
-        match &first {
-            None => first = Some(stats.clone()),
-            Some(f) => assert_eq!(&stats, f, "stats identical across 16 concurrent calls"),
-        }
-    }
-    let warm = first.unwrap();
-    assert_eq!(
-        warm.state_passes, cold.state_passes,
-        "state passes stable cold vs warm"
-    );
-    assert_eq!(warm.state_tokens, cold.state_tokens, "state tokens stable");
-    assert!(
-        warm.prompt_passes < cold.prompt_passes,
-        "warm cache reduces prompt passes (cold={}, warm={})",
-        cold.prompt_passes,
-        warm.prompt_passes
-    );
-}
-
-/// CHANGE A predicate parity: search_plan_needs_s1 matches whether search_plan actually runs the
-/// encoder (via thread-local stats), for the default context AND every model in the artifact
-/// calibration, across well-formed / over-budget / off-intent / round-2-hard inputs. Fails if the
-/// predicate resolves adapters with a different calibration than the planner (e.g. None).
-#[test]
-fn search_plan_needs_s1_matches_actual_encoder_usage() {
-    use reflex_search::pipeline::{
-        PlanContext, SearchPlanOutcome, search_plan, search_plan_needs_s1,
-    };
-    use reflex_search::s1_engine::{S1Engine, reset_s1_stage_stats, take_s1_stage_stats};
-    let Some(dir) = weights_dir() else { return };
-    let eng = S1Engine::load(&dir).unwrap();
-    let cal = Arc::new(eng.artifact_calibration().clone());
-    let models: Vec<String> = cal
-        .get("model_adapters")
-        .and_then(Value::as_object)
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default();
-    assert!(
-        !models.is_empty(),
-        "calibration must catalog model adapters"
-    );
-
-    let cases = vec![
-        search_args(2),             // well-formed, within ceiling -> fast-path
-        search_args(4),             // at ceiling
-        search_args(8),             // over round-1 ceiling -> encoder
-        search_args_round2_hard(8), // over policy round-2-hard ceiling (7) -> encoder
-        search_args_round2_hard(6), // within policy ceiling -> fast-path
-        json!({"intent": "What was Switzerland annual CPI inflation in 2022?", "round": 1,
-               "sub_queries": [{"query": "completely unrelated cooking recipes pasta"}]}), // off-intent
-    ];
-
-    let mut contexts: Vec<(String, PlanContext)> = vec![(
-        "default".to_string(),
-        PlanContext {
-            artifact_cal: Some(cal.clone()),
-            ..Default::default()
-        },
-    )];
-    for m in &models {
-        contexts.push((
-            m.clone(),
-            PlanContext {
-                caller_model: Some(m.clone()),
-                artifact_cal: Some(cal.clone()),
-                ..Default::default()
-            },
-        ));
-    }
-
-    for (label, ctx) in contexts {
-        for args in &cases {
-            let predicted = search_plan_needs_s1(args.clone(), ctx.clone());
-            reset_s1_stage_stats();
-            let out = search_plan(Some(&eng), args.clone(), ctx.clone());
-            let actual = take_s1_stage_stats().total_passes() > 0;
-            if matches!(out, SearchPlanOutcome::Ready { .. }) {
-                assert_eq!(
-                    predicted, actual,
-                    "predicate must match actual encoder usage for {label}"
-                );
-            }
-        }
+        assert!(r.telemetry.s1_plan.is_none() && r.telemetry.s1_reduce.is_none());
+        assert_eq!(r.telemetry.s1_queue_ms, 0);
+        assert_eq!(r.telemetry.searches_used, 1);
     }
 }
-
-/// In-budget plans still dispatch before requesting a reduce permit.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn well_formed_search_plan_skips_admission() {
-    let Some(dir) = weights_dir() else { return };
-    let mock = spawn_mock(false).await;
-    let rt = runtime(&mock, dir, 2, 0).await;
-    let _held = rt.test_drain_s1_permits(2);
-    assert_eq!(rt.s1_available_permits(), 0);
-    let r = rt
-        .execute(ExecuteRequest::new("you-search", search_args(2)))
-        .await;
-    assert!(r.is_error && r.structured_content.is_none());
-    assert!(!r.telemetry.s1_plan_admission_degraded);
-    assert_eq!(r.telemetry.searches_used, 2);
-}
-
 /// CHANGE E: invalid env values are rejected by the parse helpers (and surfaced via warnings).
 #[test]
 fn env_invalid_values_rejected() {

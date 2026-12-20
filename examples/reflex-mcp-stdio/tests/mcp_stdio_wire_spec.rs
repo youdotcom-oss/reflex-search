@@ -1,5 +1,6 @@
 use reflex_mcp_stdio::s1_engine::S1Engine;
-use reflex_mcp_stdio::server::{ReflexConfig, ReflexMcpServer};
+use reflex_mcp_stdio::server::ReflexMcpServer;
+use reflex_search::runtime::{ReflexRuntime, RuntimeConfig};
 use rmcp::{
     ServiceExt,
     model::CallToolRequestParams,
@@ -213,16 +214,20 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     let (mock_base, hit_counter) = spawn_mock_you_api().await;
 
     // 1. Keyless server rejects immediately with 0 upstream HTTP calls
-    let keyless_srv = ReflexMcpServer::new(
-        ReflexConfig {
-            ydc_api_key: String::new(),
-            search_api_url: format!("{mock_base}/v1/search"),
-            extract_api_url: format!("{mock_base}/v1/extract"),
-            client_info: "test-suite/0.5.0".to_string(),
-            ..Default::default()
-        },
-        None,
-    );
+    let mut config = RuntimeConfig {
+        default_api_key: None,
+        search_url: format!("{mock_base}/v1/search"),
+        extract_url: format!("{mock_base}/v1/extract"),
+        client_info: "test-suite/0.5.0".to_string(),
+        default_adapter_token: None,
+        default_adapter_preset: None,
+        default_zdr_bypass: false,
+        ..Default::default()
+    };
+    let runtime = ReflexRuntime::with_engine(config.clone(), None).unwrap();
+    let keyless_srv = ReflexMcpServer {
+        runtime: runtime.clone(),
+    };
     let (c_io, s_io) = tokio::io::duplex(64 * 1024);
     let srv_task = tokio::spawn(async move {
         let running = keyless_srv.serve(s_io).await.expect("serve keyless");
@@ -247,8 +252,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
             CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "Keyless check",
-                    "perceived_difficulty": "easy",
-                    "sub_queries": [{ "query": "test" }]
+                "query":"test"
                 })
                 .as_object()
                 .unwrap()
@@ -258,6 +262,25 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         .await
         .expect("call_tool keyless");
     assert_eq!(keyless_res.is_error, Some(true));
+    // Calibration is local, but stdio must enforce the live runtime credentials.
+    for (key, denied) in [("", true), ("test-key", false), ("  ", true)] {
+        runtime.configure(reflex_search::runtime::RuntimeDefaultsPatch {
+            default_api_key: Some(key.into()),
+            ..Default::default()
+        });
+        let result = client
+            .call_tool(CallToolRequestParams::new("you-calibrate"))
+            .await
+            .unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let message = result.content[0].as_text().unwrap();
+        assert_eq!(
+            message.text.contains("Authentication required"),
+            denied,
+            "{}",
+            message.text
+        );
+    }
     assert_eq!(hit_counter.load(Ordering::SeqCst), 0);
     drop(client);
     let _ = srv_task.await;
@@ -267,16 +290,10 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         return;
     };
     let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
-    let authed_srv = ReflexMcpServer::new(
-        ReflexConfig {
-            ydc_api_key: "ydc-test-key".to_string(),
-            search_api_url: format!("{mock_base}/v1/search"),
-            extract_api_url: format!("{mock_base}/v1/extract"),
-            client_info: "test-suite/0.5.0".to_string(),
-            ..Default::default()
-        },
-        Some(engine),
-    );
+    config.default_api_key = Some("ydc-test-key".to_string());
+    let authed_srv = ReflexMcpServer {
+        runtime: ReflexRuntime::with_engine(config, Some(engine)).unwrap(),
+    };
     let (c_io2, s_io2) = tokio::io::duplex(128 * 1024);
     let srv_task2 = tokio::spawn(async move {
         let running = authed_srv.serve(s_io2).await.expect("serve authed");
@@ -289,12 +306,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
             CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "What was Switzerland annual CPI inflation in 2022?",
-                    "perceived_difficulty": "easy",
-                    "round": 1,
-                    "sub_queries": [
-                        { "query": "Switzerland SNB CPI inflation 2022" },
-                        { "query": "Swiss National Bank annual inflation 2022" }
-                    ]
+                "query":"Switzerland SNB CPI inflation 2022"
                 })
                 .as_object()
                 .unwrap()
@@ -308,22 +320,16 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         .structured_content
         .as_ref()
         .expect("structuredContent");
-    assert_eq!(sc["round"], json!(1));
+    assert!(sc.get("round").is_none());
     let ev = sc["evidence"].as_array().expect("evidence array");
     assert!(ev.iter().any(|e| e["domain"] == json!("snb.ch")));
-    assert!(
-        sc["suggested_exclude_domains"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("snb.ch"))
-    );
     let meta = search_res.meta.as_ref().expect("_meta");
     assert_eq!(meta.0["you/reflex"]["schema_version"], json!("0.5.0"));
-    assert_eq!(meta.0["you/reflex"]["used_s1"], json!(true));
+    assert_eq!(meta.0["you/reflex"]["used_s1"], false);
     assert_eq!(meta.0["you/usage"]["sku"], json!("search"));
     assert_eq!(
         meta.0["you/usage"]["billed"]["estimated_cost_usd"],
-        json!(0.01)
+        json!(0.005)
     );
 
     // 3. reflex-extract: 1 window on single-facet intent vs 2 disjoint windows on uncovered multi-facet intent + per-item SSRF rejection
@@ -378,103 +384,23 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     assert!(md_med.contains("$18.4 million"));
     assert!(md_med.contains("November 14, 2031"));
 
-    let ext_hard = client2
-        .call_tool(
-            CallToolRequestParams::new("you-extract").with_arguments(
-                json!({
-                    "perceived_difficulty": "hard",
-                    "requests": [
-                        { "url": "https://www.sec.gov/Archives/edgar/data/1/10k.htm", "document_intent": doc_intent }
-                    ]
-                })
-                .as_object()
-                .unwrap()
-                .clone(),
-            ),
-        )
-        .await
-        .expect("reflex-extract hard");
-    let sc_hard = ext_hard.structured_content.as_ref().unwrap();
-    let md_hard = sc_hard["results"][0]["markdown"].as_str().unwrap();
-    assert_eq!(md_hard.matches("...[window #").count(), 2);
-    assert!(md_hard.contains("$18.4 million"));
-    assert!(md_hard.contains("November 14, 2031"));
-    assert_eq!(
-        ext_hard.meta.as_ref().unwrap().0["you/reflex"]["perceived_difficulty"],
-        json!("hard")
-    );
-
-    // 4. Round 1 omits perceived_difficulty (defaults to medium ceiling=4), ignores caller easy/hard on Round 1, and honors caller overrides up to round 15
-    let r1_omitted = client2
+    let retired = client2
         .call_tool(
             CallToolRequestParams::new("you-search").with_arguments(
-                json!({
-                    "intent": "Compare SNB and FSO inflation tables",
-                    "sub_queries": [
-                        { "query": "SNB CPI 2022" },
-                        { "query": "FSO CPI 2022" },
-                        { "query": "OECD Switzerland CPI 2022" }
-                    ]
-                })
-                .as_object()
-                .unwrap()
-                .clone(),
+                json!({"intent":"Compare reports","sub_queries":[{"query":"Swiss CPI"}]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
             ),
         )
         .await
-        .expect("reflex-search omitted difficulty");
-    assert_ne!(r1_omitted.is_error, Some(true));
-    let sc_om = r1_omitted.structured_content.as_ref().unwrap();
-    assert_eq!(sc_om["round"], json!(1));
-    assert_eq!(sc_om["turn"], json!(1));
-    assert_eq!(sc_om["next_turn"], json!(2));
-    assert_eq!(sc_om["perceived_difficulty"], json!("medium"));
-    assert_eq!(
-        r1_omitted.meta.as_ref().unwrap().0["you/reflex"]["queries_accepted"],
-        json!(3)
-    );
-
-    let r8_easy = client2
-        .call_tool(
-            CallToolRequestParams::new("you-search").with_arguments(
-                json!({
-                    "intent": "Verify final Switzerland CPI figure",
-                    "perceived_difficulty": "easy",
-                    "round": 8,
-                    "turn": 9,
-                    "turns_remaining": 6,
-                    "sub_queries": [
-                        { "query": "Switzerland CPI one" },
-                        { "query": "Switzerland CPI two" },
-                        { "query": "Switzerland CPI three" }
-                    ]
-                })
-                .as_object()
-                .unwrap()
-                .clone(),
-            ),
-        )
-        .await
-        .expect("reflex-search round 8 easy");
-    assert_ne!(r8_easy.is_error, Some(true));
-    let sc_r8 = r8_easy.structured_content.as_ref().unwrap();
-    assert_eq!(sc_r8["round"], json!(8));
-    assert_eq!(sc_r8["turn"], json!(9));
-    assert_eq!(sc_r8["next_turn"], json!(10));
-    assert_eq!(sc_r8["perceived_difficulty"], json!("easy"));
-    assert_eq!(
-        r8_easy.meta.as_ref().unwrap().0["you/reflex"]["queries_accepted"],
-        json!(2)
-    );
-
+        .unwrap();
+    assert_eq!(retired.is_error, Some(true));
     // 5. Baseline 2: canonical registry URL passes without hint, while bare-root nav shells, soft-404s, and HTTP 404s emit search_site_scoped hints (suppressing deep-page and SSRF hints)
     let ext_b2 = client2
         .call_tool(
             CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
-                    "round": 1,
-                    "turn": 1,
-                    "turns_remaining": 14,
                     "requests": [
                         { "url": "https://clinicaltrials.gov/study/NCT00974311", "document_intent": "NCT00974311 psoriasis participant enrollment count" },
                         { "url": "https://www.futuremeds.com/", "document_intent": "Find Phase 3 psoriasis clinical trial site cities in Poland" },
@@ -492,10 +418,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         .await
         .expect("reflex-extract baseline 2");
     let sc_b2 = ext_b2.structured_content.as_ref().unwrap();
-    assert_eq!(sc_b2["round"], json!(1));
-    assert_eq!(sc_b2["turn"], json!(1));
-    assert_eq!(sc_b2["next_round"], json!(2));
-    assert_eq!(sc_b2["next_turn"], json!(2));
+    assert!(sc_b2.get("next_round").is_none());
     assert_eq!(sc_b2["results"][0]["meets_intent"], json!(true));
     assert!(sc_b2["results"][0].get("hint").is_none());
 
@@ -533,45 +456,11 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     assert_eq!(sc_b2["results"][5]["extracted"], json!(false));
     assert!(sc_b2["results"][5].get("hint").is_none());
 
-    // 6. v0.4.4: partial-branch resilience + seen_query_hashes dedupe + multi-intent RAM LRU & timeout->cache fallback
-    let partial_res = client2
-        .call_tool(
-            CallToolRequestParams::new("you-search").with_arguments(
-                json!({
-                    "intent": "Check Switzerland 2022 CPI across SNB and FSO",
-                    "sub_queries": [
-                        { "query": "SNB CPI 2022" },
-                        { "query": "FSO CPI 2022" },
-                        { "query": "site:oecd.org dead-branch CPI" }
-                    ]
-                })
-                .as_object()
-                .unwrap()
-                .clone(),
-            ),
-        )
-        .await
-        .expect("partial resilience search");
-    assert_ne!(partial_res.is_error, Some(true));
-    let sc_part = partial_res.structured_content.as_ref().unwrap();
-    let seen_q = sc_part["seen_query_hashes"].as_array().unwrap();
-    assert_eq!(seen_q.len(), 2);
-    let m_part = &partial_res.meta.as_ref().unwrap().0["you/reflex"];
-    assert_eq!(m_part["search_calls"], json!(2));
-    assert!(
-        sc_part["validation_warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w.as_str().unwrap_or("").contains("dead-branch"))
-    );
-
     let hits_before_lru = hit_counter.load(Ordering::SeqCst);
     let lru_e1 = client2
         .call_tool(
             CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
-                    "round": 2,
                     "requests": [
                         {
                             "url": "https://www.sec.gov/Archives/edgar/data/77/10k-lru-rs.htm",
@@ -588,17 +477,21 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         .expect("lru turn 1");
     let hits_after_e1 = hit_counter.load(Ordering::SeqCst);
     assert_eq!(hits_after_e1, hits_before_lru + 1);
-    let seen_ext = lru_e1.structured_content.as_ref().unwrap()["seen_extract_urls"].clone();
+    assert!(
+        lru_e1
+            .structured_content
+            .unwrap()
+            .get("seen_extract_urls")
+            .is_none()
+    );
 
     let lru_e2 = client2
         .call_tool(
             CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
-                    "round": 3,
-                    "seen_extract_urls": seen_ext,
                     "requests": [
                         {
-                            "url": "https://sec.gov/Archives/edgar/data/77/10k-lru-rs.htm",
+                            "url": "https://www.sec.gov/Archives/edgar/data/77/10k-lru-rs.htm#notes",
                             "document_intent": "FDA Orange Book exclusivity expires NDA 214890"
                         }
                     ]
@@ -626,8 +519,6 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         .call_tool(
             CallToolRequestParams::new("you-extract").with_arguments(
                 json!({
-                    "round": 3,
-                    "seen_extract_urls": ["cold-seen.org/filing"],
                     "requests": [
                         { "url": "https://cold-seen.org/filing", "document_intent": "Cookie baking temperature" },
                         { "url": "https://timeout-then-cache.org/doc", "document_intent": "Cookie baking temperature" }
@@ -649,11 +540,66 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
 }
 
 #[tokio::test]
+async fn atomic_stdio_publishes_and_runs_one_query_without_research_state() {
+    let (base, hits) = spawn_mock_you_api().await;
+    let bin = env!("CARGO_BIN_EXE_reflex-mcp-stdio");
+    let transport = TokioChildProcess::new(Command::new(bin).configure(|cmd| {
+        cmd.env("REFLEX_DISABLE_S1", "1")
+            .env("YDC_API_KEY", "test-key")
+            .env("YDC_SEARCH_API_URL", format!("{base}/v1/search"));
+    }))
+    .unwrap();
+    let client = ().serve(transport).await.unwrap();
+    let tools = serde_json::to_value(client.list_all_tools().await.unwrap()).unwrap();
+    let schema = &tools[0]["inputSchema"];
+    assert_eq!(schema["required"], json!(["query", "intent"]));
+    assert!(schema["properties"].get("sub_queries").is_none());
+    assert_eq!(
+        tools[1]["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        tools[0]["description"]
+            .as_str()
+            .unwrap()
+            .contains("in parallel within the same turn")
+    );
+    let call = |args: Value| {
+        CallToolRequestParams::new("you-search").with_arguments(args.as_object().unwrap().clone())
+    };
+    let invalid = client
+        .call_tool(call(json!({"query":"missing intent"})))
+        .await
+        .unwrap();
+    assert_eq!(invalid.is_error, Some(true));
+    let result = client
+        .call_tool(call(
+            json!({"query":"Swiss CPI", "intent":"Find inflation figures"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    let view: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+    assert!(!view["evidence"].as_array().unwrap().is_empty());
+    assert!(
+        view.as_object()
+            .unwrap()
+            .keys()
+            .all(|k| matches!(k.as_str(), "evidence" | "warnings"))
+    );
+    assert_eq!(result.meta.unwrap().0["you/reflex"]["atomic"], "field");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
     let (mock_base, _) = spawn_mock_you_api().await;
     let bin_path = env!("CARGO_BIN_EXE_reflex-mcp-stdio");
     let art_opt = cached_model_artifact_dir();
-    let expect_s1 = art_opt.is_some();
+    let expect_s1 = false;
 
     let transport = TokioChildProcess::new(Command::new(bin_path).configure(|cmd| {
         cmd.env("YDC_API_KEY", "ydc-stdio-test-key")
@@ -683,18 +629,23 @@ async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
         Some(25.0)
     );
     assert!(!tool["inputSchema"].to_string().contains("boost_domains"));
-    for t in tools.iter().filter(|t| t.name != "you-calibrate") {
-        assert!(
-            t.description
+    assert!(
+        tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("issue complementary search calls in parallel within the same turn")
+    );
+    assert!(tools.iter().any(|t| {
+        t.name == "you-extract"
+            && t.description
                 .as_deref()
                 .unwrap()
-                .starts_with("Cite supporting URLs beside claims.")
-        );
-    }
+                .contains("document_intent")
+    }));
     let mut params = CallToolRequestParams::new("you-search").with_arguments(
         json!({
             "intent": "Find engineers in Geneva",
-            "sub_queries": [{"query": "engineers in Geneva", "knowledge":{"count":3}}]
+        "query":"engineers in Geneva","knowledge":{"count":3}
         })
         .as_object()
         .unwrap()
@@ -719,9 +670,7 @@ async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
             CallToolRequestParams::new("you-search").with_arguments(
                 json!({
                     "intent": "What was Switzerland annual CPI inflation in 2022?",
-                    "perceived_difficulty": "easy",
-                    "round": 1,
-                    "sub_queries": [{ "query": "Switzerland SNB CPI inflation 2022" }]
+                "query":"Switzerland SNB CPI inflation 2022"
                 })
                 .as_object()
                 .unwrap()

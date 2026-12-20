@@ -3,7 +3,7 @@
 Thin, self-contained Rust Model Context Protocol (`stdio`) reference server built on [`reflex-search`](../../README.md) (`ReflexRuntime`) and [`modelcontextprotocol/rust-sdk` (`rmcp` `3.12`)](https://github.com/modelcontextprotocol/rust-sdk).
 
 Serves:
-- **`you-search`** — submit `intent` and `sub_queries` for ranked web evidence and licensed knowledge, including Pro people and company lists. Discover trusted overrides under `tools/list` → `_meta["com.you.com/search"]` and send them in `tools/call` metadata, never in model arguments.
+- **`you-search`** — send `query` and `intent`. Discover trusted search overrides under `tools/list` → `_meta["com.you.com/search"]`.
 - **`you-extract`** — submit `requests` with a URL and `document_intent` per page or PDF. Use the returned passages and URLs for attribution. See the [request examples](../../README.md#search-then-read-only-if-needed).
 - **`you-calibrate`** — stateless `< 4 KB` `int8` `rxa1.*` System-1 adapter calibration
 - **`reflex://adapters/*`** — pre-calibrated model adapter catalog & signed tokens
@@ -38,7 +38,13 @@ This keeps the checkpoint and INT8 codes unchanged. The runtime expands one weig
 
 For CPU sizing, leave `RAYON_NUM_THREADS` unset to use Rayon's available parallelism and the encoder's size-dependent pools. Set a positive `RAYON_NUM_THREADS` to pin the pool size instead (not CPU affinity). In a pod, size the pool against the process CPU quota and affinity, not the node's total core count. If multiple server processes share the quota, allow for all of them. `SYSTEM_ONE_THREADS` is not a Reflex setting.
 
-On first startup, `reflex-mcp-stdio` automatically downloads and SHA-256-verifies the companion Apache-2.0 checkpoint from [`huggingface.co/youdotcom/reflex-search`](https://huggingface.co/youdotcom/reflex-search) into `~/.cache/youdotcom/reflex-search/v0.5.0` (override via `S1_ARTIFACT_DIR`, or set `REFLEX_DISABLE_S1=1` for deterministic RRF-only mode).
+At startup the server downloads missing [checkpoint files](https://huggingface.co/youdotcom/reflex-search) and verifies SHA-256 digests. The default directory is `~/.cache/youdotcom/reflex-search/v0.5.0`. Set `S1_ARTIFACT_DIR` for local weights or `REFLEX_DISABLE_S1=1` to explicitly select lexical extraction.
+
+### Search and extraction
+
+Run the server without mode flags. Issue independent searches in parallel. Each requests five results by default and returns selected whole passages in upstream web order. Pass only the compact search text to the model. For focused reads, send one to six `requests`, each with `url` and `document_intent`. See the [integration guide](../../docs/integration-guide.md).
+
+Compatible reads of one document within a single batch share a fetch, but keep separate results, intents and citation anchors. Different fetch controls or query strings stay separate. `you/reflex.coalesced_requests` counts avoided duplicate requests when present; `pages_extracted` counts successful result slots, not billed fetches. Use `you/usage.billed` for reported upstream usage. Sans-I/O Rust hosts should dispatch `ExtractPlanState::fetch_slots()` rather than every slot.
 
 ### Example `mcp.json`
 

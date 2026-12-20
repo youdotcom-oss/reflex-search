@@ -1,46 +1,51 @@
 ---
 name: you-calibrate
-description: Diagnose how a specific consuming model and harness use Reflex you-search and you-extract, propose and test tool-use adapters, or fit a verified calibration token. Use for trace analysis, repeated searches, premature answers, excessive reading, timeouts, or model-specific search behavior even when a token was not requested.
+description: Diagnose why an agent using Reflex Search repeats searches, reads too much or too little, misses evidence, or times out. Use to evaluate caller-specific behavior, compare configurations, or fit a supported adapter when authorized. For ordinary web research, use you-web instead.
 license: MIT
-compatibility: Local audit uses Python 3.10+ and SQLite. Token fitting depends on the installed Reflex runtime and its exact calibration contract.
+compatibility: Works with a Reflex Search checkout, an embedded SDK integration, or a local or remote MCP client. Diagnosis needs only authorized observations. Fitting requires a compatible runtime and labeled cases.
 ---
 
-# Calibrate Reflex from observed behavior
+# Calibrate how an agent uses Reflex Search
 
-Optimize **how this model uses these tools in this harness**. The output may be a harness fix, one policy experiment, a learned residual, or no change. A signed token is not the goal. Never select a strategy from the model name alone.
+Start with the behavior the user wants to improve. A better document request, a host fix or no change may be the right outcome. **The skill is guidance. The `you-calibrate` tool fits a correction; it does not inspect conversations or change the server's defaults.**
 
-## 1. Freeze the unit and evidence
+## Choose the path you have
 
-Record consuming model/version (not judge), system/tool instructions, sampling, effective budgets, harness, server fingerprint, policy and cache settings. Split task families into diagnostic, fit, calibration and untouched confirmation before looking at outcomes. Respect authorized uses: evaluation-only traces can motivate hypotheses, not supply labels, examples or tuned cutoffs. Confirm permission and budget before new live runs. Keep artifacts local and access restricted; omit secrets, raw queries and documents from reports.
+- **Connected MCP:** Inspect `tools/list`. Verify that search accepts `query` and `intent` and extraction accepts `requests` with document intents. Check for `you-calibrate` separately. Diagnosis does not require fitting.
+- **Core checkout or embedded SDK:** Check the running build and its tool schemas, not just the files on disk. Use authorized host traces and runtime telemetry to compare what the agent requested with what actually ran. The [trace audit](references/trace-audit.md) includes an optional local script for larger comparisons.
 
-Run explicit identity twice, paired by task with randomized order. Reconcile planned IDs, graded trajectories and stage-specific failures. No trace for an error means behavior unknown, not zero calls. Keep task failures in scheduled metrics but never turn a timeout into a negative training case.
+For MCP clients, resolve the links below relative to `skill://you-calibrate/SKILL.md` using `resources/read` when available. If you cannot access a reference, don't assume a local path exists. Missing information is a limit on the diagnosis, not a reason to invent it.
 
-## 2. Audit the interaction before proposing a knob
+## Diagnose one interaction first
 
-Use [trace format and metrics](references/trace-audit.md) and run from the skill directory:
+Use an existing example with permission. If none is visible, ask for a redacted sequence of tool calls, evidence, subsequent actions and the expected result. Don't request credentials or private transcripts. Confirm scope and budget before any new live calls.
 
-```sh
-umask 077
-python3 scripts/audit.py /path/to/trajectories.jsonl > audit.json
-```
+Trace **objective → returned evidence and extraction hints → agent action → outcome**. Identify the first point where the behavior diverged from what was needed.
 
-For each model separately compare deep vs light, both identity runs and any treatment. Trace one decision through **available evidence → Reflex advice → next agent action → new evidence → outcome**. Inspect contrasting roots with the same behavior but different outcomes, not just failures. Count distinct roots and show denominators. Report missing events, parallel waves and whether effects recur across both controls. Audit duration by stage before attributing timeouts. Do not publish example text without permission.
+| Symptom | Check before changing anything |
+| --- | --- |
+| Repeated searches | Did each search address an unresolved question? |
+| A relevant source wasn't read | Was the highlight sufficient? Was reading allowed and within budget? |
+| A read missed the fact | Compare `document_intent` with the actual passage. `meets_intent` is a prediction, not proof. Without the original page, don't claim the selector dropped the fact. |
+| The same URL appeared twice | Distinguish a duplicate read from a new objective or a freshness requirement. |
+| The task timed out | Separate caller inference, MCP transport, retrieval and local compute. A timeout after a completed tool call is not evidence that search failed. |
 
-**Block attribution on unequal progress.** Compare explicit arguments, host wave, effective round, historical query/URL counters, model preset and adapter fingerprint. The local preflight flags round asymmetries; no flag proves parity. Replay the same inputs, including stale/missing round, concurrent searches, empty results and changed objectives. Hold progress handling identical between arms: the host should advance once per sequential search wave, not per concurrent RPC. If a fix is needed, compare old identity to corrected identity *first*. Never insert a policy only to get host progress. A single field may switch additional logic.
+Report what you observed, what remains unknown, and the smallest change worth testing. For example, if an agent asked for “refunds” but needed an exception, test “Find the refund deadline and exceptions” before suggesting a new adapter. **Stop here if the user only needs a diagnosis.**
 
-## 3. Write one falsifiable experiment per model
+## Test one change
 
-Before viewing challenger outcomes, record: model+harness, behavior and opportunities in I and R, competing explanation, exact trigger, one intervention, predicted action change, quality/cost guardrails, and rejection condition. Label tests as existing policy, new runtime capability or harness change. Examples:
+Use matched tasks and keep the caller model, instructions, tool definitions, budgets, sampling, cache settings and server version fixed except for the change under test. Repeat the baseline to measure variation. If the host cannot select or verify `identity`, call the baseline **observed default**, not identity. Don't attribute a difference to an adapter if the actual route or host budget differs or is unknown.
 
-- **Repeated searches after answer/stop:** inspect whether later searches cover new facets. If redundant, test a bounded taper for broad research; if the agent ignores the signal, test the host's presentation instead. Never suppress unverified facts.
-- **Read advice without uptake:** distinguish a different source, a new search and ending the task. If the agent already reads an alternative, test URL ordering against verified utility, not a blanket minimum round. If it stops on insufficient snippets, test the first-round sufficiency threshold alone.
-- **High extraction volume:** separate exact URL+objective repeats from productive new objectives. Test batching independent reads or more selective recommendations. Preserve changed-intent rereads and freshness/ZDR behavior.
-- **Few eligible opportunities:** avoid a dead knob. Check actual hard second-or-later rounds above a proposed ceiling, available late URLs, scores near the effective document threshold and alternate answer paths. A configured value equal to the default is not an intervention.
+Compare task success, supported claims, searches, pages, latency and cost. Keep failures in scheduled results and show completed-only results separately. Fewer calls alone are not a win. See the [evaluation template](references/eval-and-grader-template.md) for controlled experiments.
 
-Use [contract and test design](references/contract.md) before fitting. Never assume that the deployed tool accepts trajectory policies, a study token or a historical schema.
+## Fit only when requested and supported
 
-## 4. Verify mechanism, then benefit
+Check the [calibration contract](references/contract.md) and [caller defaults](references/adapter-presets.md). Require exact decision inputs, direct labels, an authorized execution environment and a host that can protect the result. Ordinary MCP results are not a training dataset. Never upload raw traces or put an adapter token in chat.
 
-Run fixed-input identity vs one change: require the intended decision to change on eligible cases, no change on protected controls, same encoding work, exact spans and runtime consumption. Track **configured → eligible → recommendation changed → action changed → useful evidence changed → task improved** separately. A resolved adapter ID only proves routing.
+If any prerequisite is missing, give the operator the observed problem, evidence gap, proposed test and success criterion. Otherwise:
 
-Compare the challenger to **both** identity controls on disjoint, authorized tasks. Predeclare minimum benefit, subgroup and timeout safeguards, efficiency bounds, family-level uncertainty and multiple-test correction. Report scheduled and completed-only results separately, root-paired success/score, validated citations, turns, stage latency, tokens, tool SKUs and cost. Never graduate on fewer calls alone. Require independent confirmation before recommending deployment. If evidence is weak, retain identity and say precisely which hypothesis remains untested.
+1. Identify the exact caller ID. The pinned SDK already applies known extraction presets without an enable flag. Verify the current route, and use explicit `identity` as a separate control. Don't borrow another model's preset.
+2. For Atomic, target `extract_relevance`, not search ranking. Check that the tool accepts `caller_model` and case `split`. Without them, the original single-head fitter does not compare against the current preset.
+3. Reserve disjoint fit, validation and final confirmation families before labeling. Label successful extraction windows directly, including relevant and irrelevant alternatives for the same objective. Keep all decisions for one root together. Skip uncertain labels, failures and timeouts.
+4. Have a protected host submit `fit` and `validation` cases together. Each split needs at least 60 cases, 10 groups and five examples of each class. Inspect `cv_report` for changes in accepted positives, rejected negatives, Brier score and decision agreement against both controls. A null token is a stop, not a reason to relabel validation cases.
+5. If a token is issued, verify the actual changed scores and decisions on matched inputs. Then run independent end-to-end tasks with the caller and check supported answers, coverage, latency and cost. Better agreement alone does not mean better answers. Keep the existing preset if evidence support regresses. Applying a new token is a separate host decision.

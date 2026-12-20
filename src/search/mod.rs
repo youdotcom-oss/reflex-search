@@ -2,14 +2,10 @@
 mod controls;
 pub use controls::{SEARCH_META_KEY, SearchOverrides};
 
-use crate::schemas::{
-    FanoutSubQueryInput, KnowledgeMode, PerceivedDifficulty, SearchExtractionMode,
-    UnifiedEvidenceItem,
-};
+use crate::schemas::{FanoutSubQueryInput, KnowledgeMode, SearchExtractionMode};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use url::Url;
 
@@ -214,10 +210,7 @@ fn normalize_query_operators(query: &str) -> NormalizedQuery {
 }
 
 /// Validates and builds the outgoing Search API body for a single sub-query.
-pub fn prepare_fanout_sub_query(
-    sub: &FanoutSubQueryInput,
-    _round: u8,
-) -> Result<PreparedSubQuery, String> {
+pub fn prepare_fanout_sub_query(sub: &FanoutSubQueryInput) -> Result<PreparedSubQuery, String> {
     prepare_branch(sub, &SearchOverrides::default())
 }
 pub(crate) fn prepare_branch(
@@ -256,7 +249,7 @@ pub(crate) fn prepare_branch(
 
     let effective_extraction_source = sub.extraction_source;
     let effective_knowledge = sub.knowledge.and_then(|k| k.mode).unwrap_or_default();
-    let effective_count = sub.count.unwrap_or(10);
+    let effective_count = sub.count.unwrap_or(5);
     if sub.exclude_domains.as_ref().is_some_and(|d| d.len() > 500) {
         return Err("exclude_domains supports up to 500 domains".into());
     }
@@ -396,102 +389,4 @@ pub(crate) fn prepare_branch(
         include_domains: normalized.include_domains,
         body: Value::Object(body),
     })
-}
-
-/// Computes Round 2+ `suggested_exclude_domains` from hosts that appeared multiple times in `evidence`
-/// while protecting mandatory `site:` domains/subdomains requested in `intent` or `sub_queries`.
-pub fn compute_suggested_exclude_domains(
-    intent: &str,
-    sub_queries: &[FanoutSubQueryInput],
-    evidence: &[UnifiedEvidenceItem],
-    _recommended_extract_urls: &[String],
-    _deduped_urls: &[String],
-) -> Vec<String> {
-    static SITE_RE: OnceLock<Regex> = OnceLock::new();
-    let site_re = SITE_RE.get_or_init(|| {
-        Regex::new(r"(?i)\bsite:(?:https?://)?(?:www\.)?([a-z0-9.-]+\.[a-z]{2,})").unwrap()
-    });
-
-    let mut mandatory: HashSet<String> = HashSet::new();
-    for cap in site_re.captures_iter(intent) {
-        if let Some(m) = cap.get(1) {
-            mandatory.insert(m.as_str().to_ascii_lowercase());
-        }
-    }
-    for sub in sub_queries {
-        for cap in site_re.captures_iter(&sub.query) {
-            if let Some(m) = cap.get(1) {
-                mandatory.insert(m.as_str().to_ascii_lowercase());
-            }
-        }
-    }
-
-    let is_mandatory = |dom: &str| -> bool {
-        mandatory
-            .iter()
-            .any(|m| dom == m || dom.ends_with(&format!(".{m}")) || m.ends_with(&format!(".{dom}")))
-    };
-
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    let mut count_order: Vec<String> = Vec::new();
-    for ev in evidence {
-        if let UnifiedEvidenceItem::WebHighlight { domain, .. } = ev
-            && domain != "web"
-        {
-            if !counts.contains_key(domain) {
-                count_order.push(domain.clone());
-            }
-            *counts.entry(domain.clone()).or_insert(0) += 1;
-        }
-    }
-
-    let mut out: Vec<String> = Vec::new();
-    for raw_dom in count_order {
-        if counts.get(&raw_dom).copied().unwrap_or(0) >= 2 {
-            let low = raw_dom.to_ascii_lowercase();
-            let clean = low.strip_prefix("www.").unwrap_or(&low);
-            if !clean.is_empty()
-                && clean != "web"
-                && !is_mandatory(clean)
-                && !out.iter().any(|d| d == clean)
-            {
-                out.push(clean.to_string());
-            }
-        }
-    }
-
-    out.truncate(12);
-    out
-}
-
-pub fn compute_recommended_next_difficulty(
-    current: PerceivedDifficulty,
-    round: u8,
-    intent: &str,
-    coverage: Option<f64>,
-    evidence_count: usize,
-) -> PerceivedDifficulty {
-    let cov = coverage.unwrap_or(if evidence_count >= 4 { 0.5 } else { 0.25 });
-    let is_multihop = crate::judge::intent_is_multifacet_research(intent);
-    if round >= 3 {
-        return if cov < 0.35 && is_multihop {
-            PerceivedDifficulty::Medium
-        } else {
-            PerceivedDifficulty::Easy
-        };
-    }
-    if current == PerceivedDifficulty::Easy && cov < 0.42 {
-        return if is_multihop {
-            PerceivedDifficulty::Hard
-        } else {
-            PerceivedDifficulty::Medium
-        };
-    }
-    if current == PerceivedDifficulty::Medium && cov < 0.3 && is_multihop {
-        return PerceivedDifficulty::Hard;
-    }
-    if current == PerceivedDifficulty::Hard && cov >= 0.55 {
-        return PerceivedDifficulty::Medium;
-    }
-    current
 }

@@ -9,22 +9,22 @@ fn search(web: Vec<Value>) -> ToolWireResponse {
 }
 
 fn search_for(intent: &str, web: Vec<Value>) -> ToolWireResponse {
-    let subs: Vec<_> = (0..web.len())
-        .map(|i| json!({"query":format!("Aster depot inventory section {i}")}))
+    let items: Vec<_> = web
+        .into_iter()
+        .flat_map(|v| v.as_array().unwrap().clone())
         .collect();
     let SearchPlanOutcome::Ready { state } = search_plan(
         None,
-        json!({"intent":intent, "sub_queries":subs}),
+        json!({"intent":intent,"query":"Aster depot inventory"}),
         PlanContext::default(),
     ) else {
         panic!("expected plan")
     };
-    assert_eq!(state.branches.len(), web.len());
+    assert_eq!(state.branches.len(), 1);
     let responses: Vec<_> = state
         .branches
         .iter()
-        .zip(web)
-        .map(|(branch, items)| UpstreamSearchBranchResponse {
+        .map(|branch| UpstreamSearchBranchResponse {
             branch_idx: branch.branch_idx,
             executed_query: None,
             used_relaxed_retry: false,
@@ -39,7 +39,7 @@ fn search_for(intent: &str, web: Vec<Value>) -> ToolWireResponse {
 }
 
 #[test]
-fn compact_text_keeps_evidence_dates_and_state_but_not_private_ranking_fields() {
+fn compact_text_keeps_evidence_dates_but_not_progress_or_private_ranking_fields() {
     let fact = "Aster northern depot identifier: ZV76K39.";
     let context = "Identifier assigned in 2025.";
     let r = search(vec![
@@ -65,9 +65,12 @@ fn compact_text_keeps_evidence_dates_and_state_but_not_private_ranking_fields() 
         "next_round",
         "recommended_extract_urls",
     ] {
-        assert_eq!(text[k], host[k]);
+        assert!(text.get(k).is_none() && host.get(k).is_none());
     }
     assert!(text.get("intent").is_none());
+    for key in ["branch_hits", "relevance_score", "worth_reading_prob"] {
+        assert!(host["evidence"][0].get(key).is_none(), "unexpected {key}");
+    }
 }
 
 #[test]
@@ -78,10 +81,9 @@ fn oversized_passage_is_readable_by_url_not_a_misleading_partial_answer() {
     ]);
     let text: Value = serde_json::from_str(&r.content[0]).unwrap();
     assert_eq!(text["evidence"][0]["highlights"], json!([]));
-    assert_eq!(text["next_step"], "read");
-    assert_eq!(text["recommended_extract_urls"][0], url);
+    assert_eq!(text["evidence"][0]["url"], url);
     assert!(
-        text["validation_warnings"][0]
+        text["warnings"][0]
             .as_str()
             .unwrap()
             .contains("you-extract")
@@ -177,7 +179,7 @@ fn requested_labels_prefer_nearby_values_over_mentions() {
 }
 
 #[test]
-fn later_branch_can_win_without_splitting_a_passage() {
+fn later_hit_can_win_without_splitting_a_passage() {
     let intro = "General warehouse news. ".repeat(28);
     let fact = format!(
         "Aster northern depot identifier: {}\n\n会場  ZV76K39",

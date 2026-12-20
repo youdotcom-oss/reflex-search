@@ -605,7 +605,7 @@ impl S1Engine {
             .unwrap_or_default();
         let cal = heads_meta["calibration"].clone();
         let cal_json_path = heads_dir.join("calibration.json");
-        let artifact_cal: Value = serde_json::from_slice(&std::fs::read(cal_json_path)?)?;
+        let artifact_cal = crate::adapter::load_calibration(&std::fs::read(cal_json_path)?)?;
         let cons = cons_heads::ConsHeads::load(artifact_dir, d)?;
         let eng = Self {
             cons,
@@ -626,13 +626,6 @@ impl S1Engine {
         init_prompts.push(format!("title: candidate | text: {ABSTAIN_LABEL}"));
         eng.warm_prompts(&init_prompts);
         Ok(eng)
-    }
-
-    /// Precompute the fixed next-action prompts before accepting traffic. No caller data or HTTP.
-    pub fn warm_search(&self) {
-        self.warm_prompts(
-            &crate::judge::NEXT_ACTIONS.map(|(_, text)| format!("title: candidate | text: {text}")),
-        );
     }
 
     pub fn has_query(&self, qid: &str) -> bool {

@@ -130,7 +130,6 @@ fn default_bm25_budget() -> usize {
 
 fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) -> Result<Value> {
     match op {
-        "harness" => crate::harness::dispatch(serde_json::from_slice(req_bytes)?),
         "tool_contracts" => {
             let req: ToolContractsReq =
                 serde_json::from_slice(req_bytes).context("invalid tool_contracts request JSON")?;
@@ -398,7 +397,7 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
 }
 
 /// Loads `ReflexSearchHandle` from a `youdotcom/reflex-search` checkpoint directory
-/// (`path_len == 0` creates a deterministic RRF-only handle without `S1Engine`).
+/// (`path_len == 0` creates a handle without `S1Engine`).
 ///
 /// # Safety
 /// When `path_len > 0`, `path_ptr` must be valid for `path_len` UTF-8 bytes.
@@ -465,7 +464,7 @@ pub unsafe extern "C" fn reflex_search_load(
 /// # Safety
 /// `op_ptr` (`op_len` bytes), `req_ptr` (`req_len` bytes), and `out_len` must be valid non-null pointers.
 /// `handle` may be null only for stateless ops (`ensure_weights`, `tool_contracts`, `bm25_window`,
-/// `list_adapters`, `read_skill`, `plan_weights`, `last_error`, or RRF-only `search_plan`/`search_reduce`).
+/// `list_adapters`, `read_skill`, `plan_weights`, `last_error`, `search_plan` or `search_reduce`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reflex_search_call(
     handle: *mut ReflexSearchHandle,

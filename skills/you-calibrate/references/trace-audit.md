@@ -1,16 +1,26 @@
-# Local trace audit
+# Audit an Atomic trace
 
-Use one frozen harness configuration at a time. For a controlled progress experiment use `A` (original identity), `B` (wave-aligned identity), `R` (repeat B), `C` (B plus one policy) instead of I/R/P. Never mix layouts. Here `matched` requires all four, `preflight` compares B+R to C, and A is for estimating the separate progress effect. The isolated `trial-focus-one` policy caps the suggested URL list at one for early, non-broad read hints without unverified quotes. This is a study preset, not a policy that the residual fitter will mint. For each completed run provide a JSONL record with `model`, `arm` (`I` baseline, `R` rerun or `P` treatment), `root` (unique matched task key), `band` (`light` or `deep`) and `outcome`. For repeated seeds include replicate in the key but keep the original root for inferential grouping outside this script. The archived study's 7-field pipe-delimited trialKey and task.source format is also accepted. Supply only I and R for a first audit: read `scope=all`, expect missing matched controls until P is present.
+For one authorized task, compare the facts requested, evidence shown to the model, subsequent reads and final claims. Distinguish a missing source from a missed passage or an unsupported conclusion. Record actual dispatch separately from generation of tool arguments. Same-turn calls need not overlap on the wire.
 
-```json
-{"model":"reader-v1","arm":"I","root":"example-1","band":"deep","outcome":{"turns":2,"wallMs":180,"trajectory":[{"type":"tool_call","name":"you-search","turn":1,"durationMs":40}],"reflexCalls":[{"name":"you-search","durationMs":40,"arguments":{"intent":"Find the public date","sub_queries":[{"query":"example date"}]},"structuredContent":{"next_step":"read","recommended_extract_urls":["https://example.org"],"round":1}}]}}
+## Optional local audit
+
+Use only reviewed local code and authorized traces. Never send tokens or private transcripts to a remote fitting service. From the SDK checkout:
+
+```sh
+python3 skills/you-calibrate/scripts/audit.py /path/to/trajectories.jsonl > audit.json
 ```
 
-Use the harness's original ordered calls and turn numbers. For `you-extract`, supply `structuredContent.results` with `url`, `extracted`, `document_intent`, `markdown` and `intent_match_score`. Pass null for absent structuredContent. Reject ambiguous alignment before exporting; names/durations alone cannot disambiguate reordered identical events. Do not include incomplete trials; reconcile separately. Never upload traces to run this script.
+Supply one completed trace per line. Use one frozen configuration per arm and caller: `I` identity, `P` current preset, optionally `R` identity repeat and `C` independently qualified challenger. Use `light` or `deep` for `band`. Match attempt numbers across arms. A minimal input:
 
-The script streams JSONL into in-memory SQLite as integer counts, groups by model/arm/band, and outputs `all` completed and `matched` all-arms-complete totals. It ignores grades. Compare per-run rates, not raw totals for unequal groups. Matching completion is selection, not a replacement for scheduled outcomes. Unknown advice is not evidence of agent choice.
+```json
+{"model":"reader-v1","arm":"I","root":"example-1","band":"deep","attempt":1,"outcome":{"wallMs":180,"trajectory":[{"type":"tool_call","name":"you-search","turn":1,"durationMs":40}],"reflexCalls":[{"name":"you-search","arguments":{"query":"release date","intent":"verify the release date"},"durationMs":40,"structuredContent":{"evidence":[]}}]}}
+```
 
-- `lag/follow`: effective search round below observed wave / later searches with known round. A wave is a turn with at least one search. `parallel` counts waves with several searches. `late` means round ≥3; `wide` is round ≥2, hard and >7 submitted branches (not necessarily executed). `queries` counts readable query strings; `dup_query` repeats from prior waves.
-- Advice metrics exclude parallel search waves. `uptake/read` counts single-search read hints with at least one recommendation followed by an exact URL result in a **later** turn up to and including the next search turn. It measures attempt, not successful reading or causal compliance. `took_other` means only different result URLs. `ended_read` means no subsequent search and no returned URL; check failed calls manually. `past_answer/answer` and `past_stop/stop` count any later search. These hints are advisory.
-- `repeat` vs `changed`: successful nonempty extractions of a previously seen exact URL with an already seen vs novel objective after whitespace normalization. Same-turn requests do not count as prior history. Neither is a semantic label. `near_floor` is an illustrative [.41,.46) score band, not proof that a threshold flips. Inspect actual runtime thresholds. `cap` counts turns ≥15, not timeouts. `wall_ms` is summed over observed runs.
-- `preflight` detects descriptive lag asymmetry, not statistical significance. Manually check raw behavior even if lag is zero; verify host semantics and compare argument paths before claiming an adapter effect.
+Keep calls in event order with the same names and durations. For extraction, include `structuredContent.results` with the exact URL, document intent, extraction status, markdown and intent score. The script aggregates completed traces by model, arm and band. `matched` requires identity, preset and every other arm observed for that model on the same root, band and attempt. Check against the schedule independently: it cannot detect an entirely missing arm.
+
+- `parallel` counts turns with multiple searches; verify actual overlap from timestamps.
+- `dup_query` counts repeated whitespace-normalized terms, not duplicate effective requests. Compare filters before diagnosing waste.
+- `repeat` and `changed` count successful nonempty reads of the same exact URL with a previously seen or new intent. They do not measure billing.
+- `near_floor` counts scores in [0.41, 0.46), not verified changes to acceptance. Compare actual outcomes on identical inputs and separate label changes from evidence changes.
+
+Do not infer answer quality from these counts. Report all scheduled failures separately and evaluate correctness, support and citation validity independently.

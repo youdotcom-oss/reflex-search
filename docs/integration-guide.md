@@ -1,8 +1,6 @@
 # Reflex Search: Integration Guide for AI Agents
 
-Give your agent two tools. `you-search` runs complementary searches and returns one ranked evidence list. `you-extract` reads selected webpages or PDFs for the passages that answer a specific question. The agent checks the evidence and writes the answer.
-
-The SDK handles query normalization, branch selection, parallel retrieval, deduplication, ranking and read recommendations. You don't need a separate reranker or judge. Your application controls access, conversation history, spending and deadlines.
+Search once per query. The agent chooses which searches can run together and which sources need a closer read. Your application controls access, conversation history, spending and deadlines.
 
 **Already using You.com, Exa or Tavily?** [Start with migration](#migrate-an-existing-integration). If you need complete documents for ingestion rather than selected passages for an answer, use the [Extract API](https://you.com/docs/api-reference/extract).
 
@@ -16,12 +14,12 @@ The SDK handles query normalization, branch selection, parallel retrieval, dedup
 
 **Remote rollout:** This guide describes the SDK in this checkout and the contract a remote server using it should expose. It does not announce a deployment. At `https://api.you.com/mcp`, use the [hosted authentication instructions](https://you.com/docs/agents/mcp-server) and check `tools/list`. The tool names alone do not identify the contract.
 
-- **Reflex:** Search declares `intent` and `sub_queries`; Extract declares `requests` with `url` and `document_intent` on each item. Use the examples below.
-- **Single-query server:** Search declares top-level `query` and Extract declares top-level `url`. Keep the existing integration or use local stdio until the remote contract changes. Don't mix definitions from one server with execution on another.
+- **Reflex Atomic Field:** Search requires `query` and `intent`. Extract requires `requests`, each with `url` and `document_intent`.
+- **Other single-query server:** Search declares top-level `query` and Extract declares top-level `url`. Keep the existing integration or use local stdio until the remote contract changes. Don't mix definitions from one server with execution on another.
 
-For MCP, register the discovered descriptions and input schemas with your model. Keep the output schemas for validation. Expose only `you-search` and `you-extract` for ordinary research. Neither a special system prompt nor a skill is required.
+For MCP, register the discovered descriptions and input schemas with your model. Use output schemas for validation when advertised. Expose only `you-search` and `you-extract` for ordinary research. Neither a special system prompt nor a skill is required.
 
-For the embedded SDK, use `tool_specs::project_tool_contracts(projection, false)` to produce the two tool definitions for MCP, OpenAI Chat, Responses or Anthropic Messages. Pass the chosen name and validated arguments to `ReflexRuntime::execute` using `ExecuteRequest::new(name, args)`. The [C ABI](../include/reflex_search.h) exposes `tool_contracts` and `execute` for other runtimes. The model runs locally on CPU; search and page retrieval still use metered network requests.
+For Rust, call `reflex_search::tool_specs::project_tool_contracts(projection, false)` and dispatch `ExecuteRequest::new(name, args)` with `ReflexRuntime::execute`. The [C ABI](../include/reflex_search.h) offers `tool_contracts` and `execute`. No mode flag is needed. Search retains upstream web order and chooses whole passages without neural inference. The local checkpoint scores focused extractions.
 
 ## Follow one question through the tools
 
@@ -29,34 +27,21 @@ Suppose a user asks: **Does `Cache-Control: no-cache` prevent a browser from sto
 
 ### 1. Search for the distinction
 
-The following JSON is the tool's `arguments` object, not a raw REST body. Give `you-search` one objective. Each query explores a different way to establish it.
+The following JSON is the tool's `arguments` object, not a raw REST body. In **Atomic Field**, send this call and, independently, another call about `no-store` if needed:
 
 ```json
 {
-  "intent": "Distinguish HTTP response storage from revalidation for no-cache and no-store.",
-  "sub_queries": [
-    {"query": "Cache-Control no-cache response storage site:developer.mozilla.org"},
-    {"query": "HTTP no-store response directive site:rfc-editor.org"},
-    {"query": "HTTP cache revalidation before reuse"}
-  ]
+  "query": "HTTP Cache-Control no-cache response storage",
+  "intent": "Check whether no-cache forbids storage or requires validation before reuse."
 }
 ```
 
-A successful search has two views. Send **only the first text block** (SDK `content[0]`, MCP `content[0].text`) to the model for the compact JSON view. Web entries have `url`, `title`, optional `page_age` and a `highlights` array of whole passages. An empty array is a link, not evidence for a claim. Use `you-extract` if the source is needed. The text retains continuation guidance and nonempty history, but omits diagnostic scores and internal identifiers. Don't append a second copy from structured content.
+Send only the compact first text block (`content[0]` or MCP `content[0].text`) to the model. Web entries contain URLs, titles, optional dates and whole `highlights` passages. An empty array is a link, not support for a claim.
 
-Use MCP `structuredContent` or SDK `structured_content` for programmatic consumers, including `Harness::stage`. This is the full output schema. Look at `evidence[]`:
+For host processing use `structuredContent` (SDK `structured_content`). Inspect `evidence[]`:
 
 - `kind: "web_highlight"` gives a URL, title and the same selected passages joined with blank lines in a single `highlights` string. Match a later read using `source_id`. It identifies a URL, not a document version or citation number.
 - `kind: "knowledge"` gives licensed evidence. Preserve `attribution` and `as_of` when present. Don't turn a provider name into a URL.
-
-Use `next_step` and `next_step_reason` for **this objective**, not as a verdict on the entire user request.
-
-| Recommendation | Agent action |
-| --- | --- |
-| `answer` | Answer if the evidence establishes the distinction. Skip redundant reads. |
-| `read` | Inspect `recommended_extract_urls` and read the pages that can resolve the gap. |
-| `revise` | Change the query to target the missing condition, such as reuse after validation. |
-| `stop` | Stop repeating this line of inquiry. Address other objectives or report the limitation. |
 
 ### 2. Read only what is missing
 
@@ -77,7 +62,7 @@ If the highlights mention both directives but don't explain the difference, use 
 }
 ```
 
-Batch up to six independent reads. For follow-ups, also carry [conversation progress](#keep-conversation-state-in-the-host). Inspect each `results[]` item separately. Check `extracted` and the actual `markdown` passage. An empty or failed read is not evidence. `intent_match_score` and `meets_intent` predict relevance; neither proves a particular fact appears in the passage. If it's missing, use the recovery `hint`, ask for the precise clause, or try another source.
+Batch one to six reads. Check each `results[]` item for `extracted` and actual `markdown` support. `intent_match_score` and `meets_intent` predict relevance, not entailment. Use recovery hints or another source if the passage is insufficient.
 
 ### 3. Answer with evidence
 
@@ -89,25 +74,19 @@ Use supporting URLs beside claims, not invented links or a numbered registry. Ke
 
 ## Keep conversation state in the host
 
-A server connection is not a research session. Keep state per conversation, never per worker or API key.
-
-- **Sequential calls:** Pass `next_round` and `next_turn` as `round` and `turn` on follow-ups. Carry `seen_query_hashes` and `seen_extract_urls` forward unchanged. For another search, use `recommended_difficulty_next_round` to guide breadth.
-- **Parallel calls:** The SDK's `Harness` can reserve proposed items and merge search history. Call `prepare` once per request with the same assistant turn for siblings. Dispatch the prepared arguments and trusted metadata. `stage` each structured response by dispatch index, then `commit` once after all siblings settle. Reuse prepared parameters for a transport retry. Keep the returned progress fields for follow-ups, including extracts.
-
-Do not equate one tool call with one billable request. The first round can execute up to four searches. Track actual upstream attempts, URL reads, latency and context size separately. In the SDK, `ExecuteContext.max_branches` caps upstream searches including eligible relaxed retries for that call. Enforce cumulative task and customer limits in your application.
+Keep history and deduplication per conversation. Reserve capacity before dispatching siblings and reconcile actual usage afterward. Search may retry an empty quoted query once. `ExecuteContext.max_branches` caps requests for one call, not the conversation. Extraction can serve cached pages or share compatible retrievals within a batch. Count billed work separately from logical reads.
 
 ## Apply trusted controls
 
-Most integrations can start with highlights, standard knowledge and the SDK default of ten results per section per branch. Keep host settings outside model arguments. Here is a complete MCP `tools/call` **params** object:
+Defaults are highlights, five results and standard knowledge. Put per-query controls beside `query` and host controls outside `arguments`. Here are MCP `tools/call` parameters:
 
 ```json
 {
   "name": "you-search",
   "arguments": {
     "intent": "Find fintech companies headquartered in London.",
-    "sub_queries": [
-      {"query": "fintech companies headquartered in London", "knowledge": {"mode": "pro", "count": 5}}
-    ]
+    "query": "fintech companies headquartered in London",
+    "knowledge": {"mode": "pro", "count": 5}
   },
   "_meta": {
     "com.you.com/search": {"country": "GB", "safesearch": "strict"}
@@ -123,20 +102,23 @@ Discover supported settings at `tools/list` → `you-search` → `_meta["com.you
 
 | Existing workflow | Reflex equivalent |
 | --- | --- |
-| Single You.com query or an Exa or Tavily search | Put the question in `intent` and the query in `sub_queries[0].query`. |
-| Parallel searches, merging and reranking in application code | Submit complementary `sub_queries` together. Consume one ranked `evidence` array. |
+| Single search | Put the evidence goal in `intent` and the terms in `query`. |
+| Multiple queries | Dispatch independent calls in parallel. Review results together. |
 | Read `results.web[]` or assume a flat list of links | Switch on `evidence[].kind`. Keep both web URLs and licensed attribution. |
 | One URL per call or a batch of bare URLs | Build `requests[]` with a specific `document_intent` for each URL. Handle partial success. |
 | Parse full document text from a tool response | Use `results[].markdown` for focused passages. Keep raw REST for complete document retrieval. |
-| Ask an additional judge which pages to read | Start with `next_step` and `recommended_extract_urls`. Keep your own task completion checks. |
+| Selecting pages | Read sources whose highlights leave important claims unresolved. |
 
-Replace old registrations rather than adding duplicate tools. Update request builders **and** response parsers together. Refresh cached schemas, start fresh conversation history and test before moving traffic. Don't reuse prior query hashes across contract changes.
+Replace registrations and refresh cached schemas. Update request builders and response parsers together. Test before moving traffic.
 
 ## Optional skills
 
-[you-web](../skills/you-web/SKILL.md) helps an end-user agent assess evidence and cite claims. [you-calibrate](../skills/you-calibrate/SKILL.md) is for developers evaluating caller-specific behavior. Neither is a required tool call.
+- [you-web](../skills/you-web/SKILL.md) helps an agent assess evidence and cite claims.
+- [you-calibrate](../skills/you-calibrate/SKILL.md) helps diagnose repeated searches, missing evidence or timeouts using visible MCP interactions or authorized host traces. A user can start with a redacted example. No checkout or token fitting is required.
 
-Clients supporting MCP skills can use `skills/list` and `skills/get`. Resource clients can read `skill://you-web/SKILL.md` if advertised. A host without skill support can load the linked file explicitly or omit it. For remote MCP, check the server capabilities rather than assuming skills are installed.
+Clients supporting MCP skills can use `skills/list` and `skills/get`. Resource clients can read `skill://you-web/SKILL.md` or `skill://you-calibrate/SKILL.md` when advertised. Otherwise load the linked files explicitly or omit them.
+
+The **skill** and **tool** named `you-calibrate` are separate capabilities. A remote service can offer guidance without accepting calibration data. Check `tools/list` and operator policy independently. Keep fitting outside the ordinary research loop: only submit authorized labeled cases through a trusted host that protects the returned token. Fitting does not update a running service.
 
 ## Before sending production traffic
 

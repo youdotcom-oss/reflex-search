@@ -168,7 +168,7 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
         None,
         json!({
             "intent": "Check SNB rate",
-            "sub_queries": [{ "query": "SNB policy rate" }]
+        "query":"SNB policy rate"
         }),
         PlanContext {
             max_branches: Some(0),
@@ -177,7 +177,6 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
     );
     assert!(matches!(exhausted, SearchPlanOutcome::BudgetExhausted));
 
-    // Round 2 with an explicit `round2_hard_ceiling = 6` adapter token caps 9 hard sub_queries to 6 and strips knowledge under ZDR
     let ceil_wire = reflex_search::adapter::ReflexAdapterWirePayload {
         v: 1,
         encoder_fingerprint: reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT.to_string(),
@@ -200,16 +199,11 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
         &reflex_search::adapter::resolve_adapter_hmac_secret(),
     )
     .expect("sign test adapter");
-    let sub_queries: Vec<Value> = (0..9)
-        .map(|i| json!({ "query": format!("\"exact segment {i}\" operating margin 2025") }))
-        .collect();
     let planned = search_plan(
         None,
         json!({
             "intent": "Compare multi-region operating margins across 9 segments",
-            "round": 2,
-            "perceived_difficulty": "hard",
-            "sub_queries": sub_queries,
+        "query":"\"exact segment\" operating margin 2025"
         }),
         PlanContext {
             adapter_token: Some(ceil_tok),
@@ -220,7 +214,7 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
     let SearchPlanOutcome::Ready { state } = planned else {
         panic!("expected Ready search plan");
     };
-    assert_eq!(state.branches.len(), 6);
+    assert_eq!(state.branches.len(), 1);
     for b in &state.branches {
         assert!(b.primary_body.get("knowledge").is_none());
         assert!(b.relaxed_fallback_body.is_some());
@@ -253,10 +247,33 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_zdr_and_model_adapters() {
     assert!(!reduced.is_error);
     let sc = reduced.structured_content.unwrap();
     assert_eq!(sc["adapter_applied"], json!("muse-wonder-1.0"));
-    assert_eq!(sc["evidence"].as_array().unwrap().len(), 6);
-    assert!(!reduced.prune_events.is_empty());
+    assert_eq!(sc["evidence"].as_array().unwrap().len(), 1);
     let meta = reduced.meta.unwrap();
-    assert_eq!(meta["you/usage"]["billed"]["usage"][0]["count"], json!(6));
+    assert_eq!(meta["you/usage"]["billed"]["usage"][0]["count"], 1);
+}
+
+#[test]
+fn extraction_rejects_progress_invalid_batch_sizes_and_missing_intents() {
+    let item = json!({"url":"https://example.org/report", "document_intent":"effective date"});
+    for args in [
+        json!({"requests":[]}),
+        json!({"requests":vec![item.clone();7]}),
+        json!({"requests":[item],"round":1}),
+        json!({"requests":[item],"seen_extract_urls":[]}),
+        json!({"requests":[{"url":"https://example.org/report"}]}),
+        json!({"requests":[{"url":"https://example.org/report","document_intent":"  "}]}),
+        json!({"requests":[{"url":"https://example.org/report","document_intent":"effective date","turn":1}]}),
+    ] {
+        assert!(matches!(
+            extract_plan(
+                None,
+                &mut PublicPageLru::default(),
+                args,
+                PlanContext::default()
+            ),
+            ExtractPlanOutcome::Error { .. }
+        ));
+    }
 }
 
 #[test]
@@ -284,7 +301,7 @@ fn extract_defaults_to_blend_without_overriding_model_choices() {
     let plan = extract_plan(
         None,
         &mut PublicPageLru::default(),
-        json!({"round":2,"seen_extract_urls":["example.com/repeat"],"requests":[
+        json!({"requests":[
             {"url":"https://example.com/first","document_intent":"Find the date"},
             {"url":"https://example.com/repeat","document_intent":"Find the date"},
             {"url":"https://example.com/c","document_intent":"Find the date","extraction_source":"cache"},
@@ -315,7 +332,6 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
         None,
         &mut cache.lock().unwrap(),
         json!({
-            "round": 2,
             "requests": [
                 { "url": "http://127.0.0.1:8080/admin", "document_intent": "Read internal admin" },
                 { "url": "https://sec.gov/Archives/edgar/data/1045810/filing.htm", "document_intent": "Find Data Center revenue" },
@@ -378,7 +394,6 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
         None,
         &mut cache.lock().unwrap(),
         json!({
-            "round": 3,
             "requests": [
                 { "url": "https://sec.gov/Archives/edgar/data/1045810/filing.htm", "document_intent": "Data Center revenue FY2025" }
             ]
@@ -408,6 +423,22 @@ fn c_abi_ffi_roundtrips_tool_contracts_search_plan_and_bm25_cleanly() {
         let handle = reflex_search_load(std::ptr::null(), 0);
         assert!(!handle.is_null());
 
+        assert_eq!(
+            tools[0]["function"]["parameters"]["required"],
+            json!(["query", "intent"])
+        );
+        let retired = b"harness";
+        let ptr = reflex_search_call(
+            handle,
+            retired.as_ptr(),
+            retired.len() as u64,
+            b"{}".as_ptr(),
+            2,
+            &mut out_len,
+        );
+        assert!(ptr.is_null());
+        assert_eq!(out_len, 0);
+
         let op = b"bm25_window";
         let bm25_req = br#"{"markdown":"Alpha section.\n\nData Center revenue reached $115.2B in fiscal 2025.","intent":"Data Center revenue 2025","max_chars":4000}"#;
         let mut bm_len = 0u64;
@@ -435,18 +466,14 @@ fn handles_multibyte_utf8_tokens_without_panicking_in_operator_normalization() {
         None,
         json!({
             "intent": "Vérifier le taux d'intérêt à Genève et Zürich",
-            "round": 1,
-            "sub_queries": [
-                { "query": "Genève Zürich inflation site:snb.ch lang:fr loc:ch filetype:.pdf" },
-                { "query": "Münchener Rück 2025 Solvency II ratio" }
-            ]
+        "query":"Genève Zürich inflation site:snb.ch lang:fr loc:ch filetype:.pdf"
         }),
         PlanContext::default(),
     );
     let SearchPlanOutcome::Ready { state } = planned else {
         panic!("expected Ready search plan on multibyte UTF-8 queries");
     };
-    assert_eq!(state.branches.len(), 2);
+    assert_eq!(state.branches.len(), 1);
     assert_eq!(
         state.branches[0].primary_body["include_domains"],
         json!(["snb.ch"])
@@ -467,14 +494,81 @@ fn model_catalog_identity_and_active_routes() {
         cal["encoder_fingerprint"],
         reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT
     );
-    assert_eq!(cal["model_adapters"].as_object().unwrap().len(), 17);
+    use reflex_search::adapter::*;
+    let original: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("calibration.json")).unwrap()).unwrap();
+    assert_eq!(original["model_adapters"].as_object().unwrap().len(), 17);
+    assert_eq!(cal["model_adapters"].as_object().unwrap().len(), 20);
     for slug in [
+        "deepseek-v4.1-flash-1214",
+        "deepseek-v4.1-flash-1017",
+        "ergo-1.0",
+        "beam-501b-a23b",
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "glm-5.4",
+        "kimi-k3",
+        "kimi-k3.1-pro",
+        "minimax-m3",
+    ] {
+        let route = |token: Option<&str>| {
+            resolve_inbound_reflex_adapter_with_artifact(
+                Some(cal),
+                Some(slug),
+                token,
+                None,
+                None,
+                "secret",
+                "k1",
+            )
+            .adapter
+            .unwrap()
+        };
+        let active = route(None);
+        assert_eq!(active.preset_slug, slug);
+        let head = active.extract_relevance.as_ref().unwrap();
+        assert_eq!(head.delta_b, 0.0);
+        let w = head.w.as_ref().unwrap();
+        assert_eq!(w.len(), 768);
+        let p = apply_adapter_prob_shift(0.5, Some(w), Some(head), Some(&active));
+        assert!(p > 0.5, "{slug}");
+        let uri = format!("reflex://adapters/model/{slug}");
+        let (_, _, body) =
+            read_reflex_adapter_resource_with_artifact(Some(cal), &uri, "secret", "k1").unwrap();
+        let resource: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let token = resource["adapter_token"].as_str().unwrap();
+        assert!(token.len() < 4096);
+        let signed = route(Some(token));
+        assert_eq!(signed.extract_relevance.unwrap().w.as_ref(), Some(w));
+        assert!(route(Some("identity")).is_identity());
+        if let Some(old) = original["model_adapters"].get(slug) {
+            let token =
+                sign_reflex_adapter_token(&serde_json::from_value(old.clone()).unwrap(), "secret")
+                    .unwrap();
+            assert!(route(Some(&token)).extract_relevance.is_none());
+        }
+    }
+    for slug in [
+        "deepseek-v4-pro",
+        "glm-5.3-flash",
+        "qwen3.8-flash",
+        "qwen3.8-max",
+        "qwen4-max",
+        "mercury-3",
+    ] {
+        assert_eq!(
+            cal["model_adapters"][slug],
+            original["model_adapters"][slug]
+        );
+    }
+    for slug in [
+        "muse-ember-1.1",
         "muse-wonder-1.0",
         "muse-ember-1.0",
         "muse-spark-1.3",
         "gpt-oss-120b",
         "unknown",
-        "ergo-1.0",
+        "deepseek-v4.1-flash-unknown",
     ] {
         let route = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
             Some(cal),
@@ -508,7 +602,6 @@ fn model_rejects_inferred_labels_and_preserves_extraction_recovery() {
         Some(&eng),
         &mut cache,
         json!({
-            "round": 1,
             "requests": [
                 { "url": "https://investor.example.com/", "document_intent": "FY2025 segment operating income table" }
             ]
@@ -550,221 +643,6 @@ fn model_rejects_inferred_labels_and_preserves_extraction_recovery() {
 }
 
 #[test]
-fn breadth_aware_stopping_protects_multifacet_round4_research_and_stops_focused_oversearch() {
-    let Some(art_dir) = cached_model_artifact_dir() else {
-        return;
-    };
-    let eng = S1Engine::load(&art_dir).expect("load S1Engine");
-
-    let stop_adapter = reflex_search::adapter::VerifiedReflexAdapter {
-        kid: "k1".to_string(),
-        encoder_fingerprint: reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT.to_string(),
-        preset_slug: "test-oversearch".to_string(),
-        nn_floor: 0.0,
-        centroids: Vec::new(),
-        worth_reading: None,
-        extract_relevance: None,
-        next_step_stop: Some(reflex_search::adapter::ParsedHeadShift {
-            delta_b: 0.0,
-            temp_scale: 1.0,
-            w: Some(vec![0.02f32; 768]),
-        }),
-        set_shape: None,
-        policy: reflex_search::adapter::ParsedAdapterPolicy {
-            round2_hard_ceiling: Some(7),
-            round3_max_extract_urls: Some(1),
-            bm25_secondary_peak_ratio: Some(0.62),
-            bare_root_min_score: Some(0.66),
-            ..Default::default()
-        },
-    };
-
-    // Frozen Reflex Search permits an answer here; an unverified required quote must still force a read.
-    let multifacet_hits = vec![
-        reflex_search::judge::CandidateWebHit {
-            query: "Volvo CE Mongolia dealer".to_string(),
-            url: "https://www.volvoce.com/global/en/dealer-locator/mongolia-spec-sheet".to_string(),
-            title: "Volvo Construction Equipment — Mongolia Dealer & Cold-Climate Specification Table".to_string(),
-            snippet: "See Section 4 PDF specification table for -40C Arctic package hydraulic fluid and dealer service intervals.".to_string(),
-            page_age: None,
-            native_rank: 1,
-            rrf_score: 0.42,
-            branch_count: 1,
-            matched_branches: vec![0],
-        },
-        reflex_search::judge::CandidateWebHit {
-            query: "Barloworld Mongolia warehouse".to_string(),
-            url: "https://www.barloworld-equipment.com/mongolia-operations-report.pdf".to_string(),
-            title: "Barloworld Mongolia Operations & Parts Warehouse Report".to_string(),
-            snippet: "Download full annual report for Ulaanbaatar training center capacity and parts inventory breakdown.".to_string(),
-            page_age: None,
-            native_rank: 1,
-            rrf_score: 0.39,
-            branch_count: 1,
-            matched_branches: vec![1],
-        },
-    ];
-    let g2_broad_r4 = reflex_search::judge::rank_and_route_with_s1_adapted(
-        Some(&eng),
-        "Identify Volvo CE dealer in Mongolia; Barloworld Mongolia parts warehouse capacity; Komatsu -40C Arctic specification table",
-        reflex_search::schemas::PerceivedDifficulty::Medium,
-        &multifacet_hits,
-        &[],
-        2,
-        false,
-        4,
-        Some(&stop_adapter),
-    )
-    .expect("gate 2 broad round 4");
-    assert_eq!(
-        g2_broad_r4.next_step,
-        reflex_search::schemas::NextStepHint::Answer
-    );
-    let quoted=reflex_search::judge::rank_and_route_with_s1_adapted(Some(&eng),r#"Identify Volvo CE dealer in Mongolia; Barloworld Mongolia parts warehouse capacity; Komatsu "Arctic hydraulic oil viscosity" specification table"#,reflex_search::schemas::PerceivedDifficulty::Medium,&multifacet_hits,&[],2,false,4,Some(&stop_adapter)).unwrap();
-    assert_eq!(quoted.next_step, reflex_search::schemas::NextStepHint::Read);
-
-    // Branch B: Focused single-factoid lookup at Round 4 with strong direct snippet coverage MUST transition to Answer!
-    let focused_hits = vec![
-        reflex_search::judge::CandidateWebHit {
-            query: "FDA approval date Revlimid NDA 021880".to_string(),
-            url: "https://www.accessdata.fda.gov/scripts/cder/daf/index.cfm?event=overview.process&ApplNo=021880".to_string(),
-            title: "Drugs@FDA: FDA-Approved Drugs — REVLIMID (lenalidomide) NDA 021880".to_string(),
-            snippet: "Application Number: NDA 021880. Company: Celgene / Bristol Myers Squibb. Original FDA Approval Date: December 27, 2005.".to_string(),
-            page_age: None,
-            native_rank: 1,
-            rrf_score: 0.44,
-            branch_count: 2,
-            matched_branches: vec![0, 1],
-        },
-    ];
-    // Construct `w` aligned positively with the summary `z` so `dir_stop > 0`
-    let g2_probe = reflex_search::judge::rank_and_route_with_s1_adapted(
-        Some(&eng),
-        "Exact original FDA approval date for Revlimid (lenalidomide) NDA 021880",
-        reflex_search::schemas::PerceivedDifficulty::Medium,
-        &focused_hits,
-        &[],
-        1,
-        false,
-        4,
-        Some(&stop_adapter),
-    )
-    .expect("gate 2 focused round 4");
-    assert_eq!(
-        g2_probe.next_step,
-        reflex_search::schemas::NextStepHint::Answer,
-        "Focused single-factoid lookup at Round 4 with direct FDA approval snippet (cov={}) should transition to Answer",
-        g2_probe.evidence_coverage_score
-    );
-}
-
-#[test]
-fn coerces_stringified_numbers_arrays_and_bare_subqueries_in_search_and_extract_plan() {
-    // 1. Qwen stringified numbers + double-JSON-stringified seen_query_hashes
-    let p1 = search_plan(
-        None,
-        json!({
-            "intent": "Verify Nasdaq Rule 5605(a)(2) independent director definition",
-            "round": "2",
-            "turn": "2",
-            "turns_remaining": "11",
-            "seen_query_hashes": "[\"a1b2c3d4\"]",
-            "sub_queries": [
-                { "query": "Nasdaq Rule 5605(a)(2) independent director", "count": "10" }
-            ]
-        }),
-        PlanContext::default(),
-    );
-    let SearchPlanOutcome::Ready { state: s1 } = p1 else {
-        panic!("expected Ready search_plan for stringified numbers: {p1:?}");
-    };
-    assert_eq!(s1.round, 2);
-    assert_eq!(s1.turn, 2);
-    assert_eq!(s1.turns_remaining, Some(11));
-
-    // 2. Beam / GPT-OSS bare string sub_queries + MiniMax missing intent
-    let p2 = search_plan(
-        None,
-        json!({
-            "round": "1",
-            "sub_queries": [
-                "Columbus McKinnon FY2025 10-K pension funded status",
-                "Columbus McKinnon pension plan settlement 2025"
-            ]
-        }),
-        PlanContext::default(),
-    );
-    let SearchPlanOutcome::Ready { state: s2 } = p2 else {
-        panic!(
-            "expected Ready search_plan for bare string sub_queries & synthesized intent: {p2:?}"
-        );
-    };
-    assert_eq!(s2.branches.len(), 2);
-    assert!(s2.intent.contains("Columbus McKinnon"));
-
-    // 3. Extract plan with stringified round/turn/timeout, singular `request` JSON string, and `{item:"markdown"}`
-    let mut cache = PublicPageLru::default();
-    let e1 = extract_plan(
-        None,
-        &mut cache,
-        json!({
-            "round": "2",
-            "turn": "3",
-            "request": "[{\"url\":\"https://sec.gov/Archives/edgar/data/1005229/filing.htm\",\"document_intent\":\"Pension PBO table\",\"timeout\":\"60\",\"formats\":[{\"item\":\"markdown\"}]}]"
-        }),
-        PlanContext::default(),
-    );
-    let ExtractPlanOutcome::Ready { state: es1 } = e1 else {
-        panic!("expected Ready extract_plan for stringified fields: {e1:?}");
-    };
-    assert_eq!(es1.round, 2);
-    assert_eq!(es1.turn, 3);
-    assert_eq!(es1.slots.len(), 1);
-}
-
-#[test]
-fn formats_cumulative_progress_carriers_and_set_shape_head() {
-    use reflex_search::judge::format_fanout_summary_state;
-    use reflex_search::schemas::PerceivedDifficulty;
-
-    let lines = vec!["1. [sec.gov/filing] Form 10-K: Revenue reached $10.2B.".to_string()];
-    let state = format_fanout_summary_state(
-        "Verify FY2025 revenue",
-        PerceivedDifficulty::Medium,
-        2,
-        "acme 10-k ; acme revenue",
-        5,
-        &lines,
-        3,
-        6,
-        2,
-    );
-    assert!(state.contains("Progress: round=3 | prior_queries=6 | prior_extracts=2\n"));
-
-    if let Some(model_dir) = cached_model_artifact_dir() {
-        let eng = S1Engine::load(&model_dir).unwrap();
-        assert!(eng.has_query("noul_intent_is_set_shaped"));
-        let state_txt = "Intent: List all active patents in the FDA Orange Book for NDA 209552\nDifficulty: medium\nProgress: round=1 | prior_queries=0 | prior_extracts=0\nSub-queries (1): List all active patents in the FDA Orange Book for NDA 209552\nTop fused returns (5 total):\n1. [example.org/doc] Reference summary: Returned search highlights for query.";
-        let res = eng
-            .decide_batch_items(&[json!({
-                "model": "reflex-search-0.5.0",
-                "state": { "__s1_doc_kind": "fanout_summary", "text": state_txt },
-                "questions": {
-                    "noul_intent_is_set_shaped": {
-                        "type": "boolean",
-                        "instructions": "The user task asks for an exhaustive list, set of items, or exact count of a set."
-                    }
-                }
-            })])
-            .unwrap();
-        let p_set = res[0]["answers"]["noul_intent_is_set_shaped"]["probability"]
-            .as_f64()
-            .unwrap();
-        assert!(p_set > 0.80, "expected high set_shape prob, got {p_set}");
-    }
-}
-
-#[test]
 fn core_ffi_exposes_artifact_adapters_and_skills_without_mcp() {
     unsafe {
         let handle = reflex_search_load(std::ptr::null(), 0);
@@ -783,7 +661,7 @@ fn core_ffi_exposes_artifact_adapters_and_skills_without_mcp() {
         let list_val: Value =
             serde_json::from_slice(std::slice::from_raw_parts(p_list, len as usize)).unwrap();
         reflex_search_buf_free(p_list, len);
-        assert_eq!(list_val.as_array().unwrap().len(), 18); // catalog + 17 public models
+        assert_eq!(list_val.as_array().unwrap().len(), 22); // catalog + 21 public models
 
         let req_ad = br#"{"uri":"reflex://adapters/model/glm-5.4"}"#;
         let p_ad = reflex_search_call(
@@ -831,210 +709,7 @@ fn core_ffi_exposes_artifact_adapters_and_skills_without_mcp() {
 }
 
 #[test]
-fn general_search_one_turn_direct_answers_bypass_min_answer_round() {
-    let Some(model_dir) = cached_model_artifact_dir() else {
-        return;
-    };
-    let engine = S1Engine::load(&model_dir).expect("load v0.5.0");
-
-    // 1. Simple 1-turn factoid ("Postgres default port") across both "easy" & omitted difficulty, and across identity & min_answer_round models
-    for diff_opt in [Some("easy"), None] {
-        for model_slug in ["glm-5.4", "minimax-m3", "muse-ember-1.0", "gpt-oss-120b"] {
-            let ctx = PlanContext {
-                caller_model: Some(model_slug.to_string()),
-                host_round: Some(1),
-                ..Default::default()
-            };
-            let mut req = json!({
-                "intent": "What is the default TCP port for PostgreSQL?",
-                "round": 1,
-                "sub_queries": [
-                    { "query": "PostgreSQL default TCP port" },
-                    { "query": "postgres default port 5432 documentation" },
-                    { "query": "postgresql.conf port default" },
-                    { "query": "psql default port number" }
-                ]
-            });
-            if let Some(d) = diff_opt {
-                req["perceived_difficulty"] = json!(d);
-            }
-            let plan = search_plan(Some(&engine), req, ctx);
-            let SearchPlanOutcome::Ready { state } = plan else {
-                panic!("expected Ready for {model_slug}");
-            };
-            // Round-1 ceiling=4 fan-out floor is preserved even when caller passes perceived_difficulty="easy"
-            assert_eq!(state.branches.len(), 4);
-
-            let responses: Vec<UpstreamSearchBranchResponse> = state
-                .branches
-                .iter()
-                .map(|b| UpstreamSearchBranchResponse {
-                    branch_idx: b.branch_idx,
-                    executed_query: Some(b.normalized_query.clone()),
-                    used_relaxed_retry: false,
-                    calls_made: 1,
-                    billed: None,
-                    recoverable_error: None,
-                    fatal_error: None,
-                    data: json!({
-                        "results": {
-                            "knowledge": [{
-                                "type": "reference",
-                                "title": "PostgreSQL Default Port",
-                                "description": "PostgreSQL listens on TCP port 5432 by default, registered with IANA for PostgreSQL database connections.",
-                                "attribution": [{ "name": "PostgreSQL Documentation" }]
-                            }],
-                            "web": [{
-                                "url": "https://www.postgresql.org/docs/current/runtime-config-connection.html",
-                                "title": "PostgreSQL 17 Documentation: 19.3. Connections and Authentication",
-                                "contents": {
-                                    "highlights": [
-                                        "port (integer): The TCP port the server listens on; 5432 by default."
-                                    ]
-                                }
-                            }]
-                        }
-                    }),
-                })
-                .collect();
-
-            let out = search_reduce(Some(&engine), *state, &responses);
-            assert!(!out.is_error);
-            let sc = out.structured_content.expect("structured_content");
-            assert_eq!(
-                sc["next_step"],
-                json!("answer"),
-                "{model_slug} (diff={diff_opt:?}) must return Answer on Round 1 when direct knowledge/highlight answers a simple lookup (got sc={sc})",
-            );
-            assert!(sc["recommended_extract_urls"].as_array().unwrap().len() <= 1);
-        }
-    }
-
-    // 2. Knowledge-only weather lookup (0 web URLs) returns Answer cleanly
-    let w_plan = search_plan(
-        Some(&engine),
-        json!({
-            "intent": "Current weather in Tokyo",
-            "round": 1,
-            "sub_queries": [{ "query": "weather in Tokyo today" }]
-        }),
-        PlanContext {
-            caller_model: Some("minimax-m3".to_string()),
-            host_round: Some(1),
-            ..Default::default()
-        },
-    );
-    let SearchPlanOutcome::Ready { state } = w_plan else {
-        panic!("expected Ready");
-    };
-    let w_out = search_reduce(
-        Some(&engine),
-        *state,
-        &[UpstreamSearchBranchResponse {
-            branch_idx: 0,
-            executed_query: Some("weather in Tokyo today".to_string()),
-            used_relaxed_retry: false,
-            calls_made: 1,
-            billed: None,
-            recoverable_error: None,
-            fatal_error: None,
-            data: json!({
-                "results": {
-                    "knowledge": [{
-                        "type": "weather",
-                        "title": "Tokyo Weather",
-                        "description": "18°C, partly cloudy, wind 11 km/h NE, humidity 54%.",
-                        "attribution": [{ "name": "Weather Service" }],
-                        "as_of": "2026-12-08T12:00:00Z"
-                    }],
-                    "web": []
-                }
-            }),
-        }],
-    );
-    assert_eq!(
-        w_out.structured_content.unwrap()["next_step"],
-        json!("answer")
-    );
-}
-
-#[test]
-fn multilingual_cjk_cyrillic_arabic_and_two_char_tokens_work_across_preflight_and_hints() {
-    let Some(model_dir) = cached_model_artifact_dir() else {
-        return;
-    };
-    let engine = S1Engine::load(&model_dir).expect("load v0.5.0");
-
-    // 1. Non-English + 2-char tech queries pass Gate-1 preflight with 0 false pruning
-    let cases = [
-        (
-            "東京都の最新の人口統計は？",
-            vec!["東京都 人口 2026 統計", "東京 世帯数 推計人口"],
-        ),
-        (
-            "中国新能源汽车出口量2026年统计",
-            vec!["中国 新能源汽车 出口量 2026", "乘联会 新能源 出口 数据"],
-        ),
-        (
-            "Wie hoch ist der aktuelle Leitzins der Europäischen Zentralbank?",
-            vec![
-                "Europäische Zentralbank Leitzins aktuell",
-                "EZB Einlagesatz 2026",
-            ],
-        ),
-        (
-            "ما هو عدد سكان القاهرة الكبرى حاليا؟",
-            vec![
-                "عدد سكان القاهرة الكبرى 2026",
-                "الجهاز المركزي للتعبئة سكان القاهرة",
-            ],
-        ),
-        (
-            "Ключевая ставка Банка России сегодня",
-            vec![
-                "Ключевая ставка Банка России 2026",
-                "ЦБ РФ ключевая ставка решение",
-            ],
-        ),
-        (
-            "AWS S3 Go SDK v2 presigned URL timeout",
-            vec![
-                "s3 go v2 presign timeout",
-                "aws-sdk-go-v2 s3 presign client",
-            ],
-        ),
-    ];
-    for (intent, subs) in cases {
-        let sub_inputs: Vec<reflex_search::schemas::FanoutSubQueryInput> = subs
-            .iter()
-            .map(|q| reflex_search::schemas::FanoutSubQueryInput {
-                query: (*q).to_string(),
-                freshness: None,
-                offset: None,
-                count: None,
-                extraction: None,
-                extraction_source: None,
-                knowledge: None,
-                safesearch: None,
-                crawl_timeout: None,
-                exclude_domains: None,
-            })
-            .collect();
-        let out = reflex_search::judge::preflight_sub_queries_with_s1(
-            Some(&engine),
-            intent,
-            &sub_inputs,
-            4,
-        )
-        .expect("preflight");
-        assert_eq!(
-            out.pruned_count, 0,
-            "expected 0 false pruning for multilingual/2-char intent `{intent}`, pruned={}",
-            out.pruned_count
-        );
-        assert_eq!(out.accepted_sub_queries.len(), subs.len());
-    }
-
+fn multilingual_extract_hints_preserve_terms() {
     // 2. Non-ASCII extract recovery hints preserve CJK / Cyrillic / Arabic / accented search terms
     for (url, doc_intent, expected_term) in [
         (
@@ -1084,27 +759,7 @@ fn multilingual_cjk_cyrillic_arabic_and_two_char_tokens_work_across_preflight_an
 }
 
 #[test]
-fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_safely() {
-    // 1. 2-comma short local/travel queries are NOT misclassified as broad multi-facet research
-    assert!(!reflex_search::judge::intent_is_multifacet_research(
-        "coffee shops in Austin, Texas, open past 9pm"
-    ));
-    assert!(!reflex_search::judge::intent_is_multifacet_research(
-        "flights from Seattle, WA, to Boston, MA"
-    ));
-    // And single-question SEC lookup does NOT trigger English keyword regex stop-blocking
-    assert!(!reflex_search::judge::intent_is_multifacet_research(
-        "What was Apple's FY2025 R&D expense in its 10-K?"
-    ));
-    // Multi-clause / semicolon / multi-question queries ARE still detected structurally
-    assert!(reflex_search::judge::intent_is_multifacet_research(
-        "What is Tokyo's population; how does its metro GDP compare?"
-    ));
-    assert!(reflex_search::judge::intent_is_multifacet_research(
-        "What is Deno's latest version？How does its permissions flag work？"
-    ));
-
-    // 2. Zero-result search returns Revise on first attempt and Stop after relaxed retry
+fn empty_search_and_stale_cross_version_tokens_behave_safely() {
     let Some(model_dir) = cached_model_artifact_dir() else {
         return;
     };
@@ -1113,8 +768,7 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
         Some(&engine),
         json!({
             "intent": "obscure nonexistent token zqx991823",
-            "round": 1,
-            "sub_queries": [{ "query": "\"zqx991823 nonexistent phrase\"" }]
+        "query":"\"zqx991823 nonexistent phrase\""
         }),
         PlanContext::default(),
     );
@@ -1135,10 +789,7 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
             data: json!({ "results": { "web": [], "knowledge": [] } }),
         }],
     );
-    assert_eq!(
-        out_rev.structured_content.unwrap()["next_step"],
-        json!("revise")
-    );
+    assert!(out_rev.structured_content.unwrap()["zero_result_guidance"].is_string());
 
     let out_stop = search_reduce(
         Some(&engine),
@@ -1154,9 +805,12 @@ fn two_comma_local_queries_zero_results_and_stale_cross_version_tokens_behave_sa
             data: json!({ "results": { "web": [], "knowledge": [] } }),
         }],
     );
-    assert_eq!(
-        out_stop.structured_content.unwrap()["next_step"],
-        json!("stop")
+    assert!(
+        out_stop
+            .structured_content
+            .unwrap()
+            .get("next_step")
+            .is_none()
     );
 
     // 3. Cross-version rxa1.* token (v0.4.1/v0.4.5 fingerprint) is rejected as stale=true on v0.5.0
@@ -1449,7 +1103,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
     let oss_res = rt
         .search(SearchRequest::new(json!({
             "intent": "What was Switzerland annual CPI inflation in 2022?",
-            "sub_queries": [{ "query": "\"Switzerland CPI 2022\" exact" }]
+        "query":"\"Switzerland CPI 2022\" exact"
         })))
         .await;
     assert!(!oss_res.is_error);
@@ -1462,7 +1116,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         .search(SearchRequest {
             args: json!({
                 "intent": "Check SNB rate",
-                "sub_queries": [{ "query": "SNB rate" }]
+            "query":"SNB rate"
             }),
             auth: Some(ExecuteAuth::Detailed {
                 api_key: None,
@@ -1514,16 +1168,13 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
     })
     .unwrap();
 
-    // Two quoted branches with `max_branches: 2` -> 0 retries allowed so searches_used stays == 2 (never overshoots to 4!)
+    // Allow one quoted query and its relaxed retry.
     let gw_search = keyless_rt
         .execute(ExecuteRequest {
             tool: "you-search".to_string(),
             args: json!({
                 "intent": "Compare SNB and FSO 2022 CPI",
-                "sub_queries": [
-                    { "query": "\"SNB 2022\" exact" },
-                    { "query": "FSO Switzerland CPI 2022" }
-                ]
+            "query":"\"SNB 2022\" exact"
             }),
             auth: Some(ExecuteAuth::Detailed {
                 api_key: None,
@@ -1551,7 +1202,6 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
                     json!({"count":3,"knowledge":{"mode":"pro"}}),
                 )
                 .unwrap(),
-                host_round: Some(18),
                 bypass_page_cache: true,
                 debug_exchanges: true,
                 ..ExecuteContext::default()
@@ -1560,10 +1210,6 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         .await;
     assert!(!gw_search.is_error);
     assert_eq!(gw_search.telemetry.searches_used, 2);
-    assert_eq!(
-        gw_search.structured_content.as_ref().unwrap()["round"],
-        json!(18)
-    );
     let ex_list = gw_search.telemetry.exchanges.as_ref().unwrap();
     assert_eq!(ex_list.len(), 2);
     for ex in ex_list {
@@ -1585,8 +1231,6 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         .execute(ExecuteRequest {
             tool: "you-extract".to_string(),
             args: json!({
-                "round": 19,
-                "seen_extract_urls": ["snb.ch/en/publications/annual-report-2022"],
                 "requests": [{
                     "url": "https://www.snb.ch/en/publications/annual-report-2022",
                     "document_intent": "Switzerland annual average CPI inflation 2022",
@@ -1613,7 +1257,6 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         })
         .await;
     assert!(!gw_extract.is_error);
-    assert_eq!(gw_extract.structured_content.as_ref().unwrap()["round"], 19);
     let hit = gw_search.structured_content.as_ref().unwrap()["evidence"]
         .as_array()
         .unwrap()
@@ -1663,7 +1306,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         // Shorthand `"search"` passing raw tool args directly without wrapping in `"args"`!
         let s_req = serde_json::to_vec(&json!({
             "intent": "Swiss 2022 CPI",
-            "sub_queries": [{ "query": "SNB 2022 CPI" }]
+        "query":"SNB 2022 CPI"
         }))
         .unwrap();
         let mut s_len = 0u64;
@@ -1686,12 +1329,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
     }
 }
 
-/// Part 1 admission regression: with a ~2 s mock upstream and 16 concurrent `execute` calls on one
-/// handle at default settings (`s1_max_concurrency = 4`, `s1_acquire_timeout_ms = 2000`), S1 must NOT
-/// degrade just because other calls are waiting on the network. The permit is held only around the
-/// plan/reduce compute stages, with a bounded wait, so transient contention queues instead of falling
-/// back to RRF. The "before" simulation reproduces the old policy (a `try_acquire` permit held across
-/// the whole call including the 2 s network wait) and shows most calls degraded.
+/// Network delays cannot consume extraction permits during concurrent search.
 #[cfg(feature = "runtime")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
@@ -1805,10 +1443,7 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
 
     let args = json!({
         "intent": "What was Switzerland annual CPI inflation in 2022?",
-        "sub_queries": [
-            {"query": "Switzerland SNB CPI inflation 2022"},
-            {"query": "Swiss annual average inflation 2022 FSO"}
-        ]
+    "query":"Switzerland SNB CPI inflation 2022"
     });
 
     // AFTER: 16 concurrent execute calls through the real runtime.
@@ -1822,7 +1457,6 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
     }
     let mut degraded_after = 0usize;
     let mut ok_after = 0usize;
-    let mut saw_s1_stages = false;
     for t in tasks {
         let resp = t.await.unwrap();
         if resp.telemetry.s1_degraded_concurrency {
@@ -1830,20 +1464,7 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
         }
         if !resp.is_error {
             ok_after += 1;
-            if let Some(fp) = resp
-                .meta
-                .as_ref()
-                .and_then(|m| m.get("you/reflex"))
-                .and_then(|r| r.get("s1_forward_passes"))
-                .and_then(|v| v.as_u64())
-                && fp > 0
-            {
-                saw_s1_stages = true;
-            }
-            assert!(
-                resp.telemetry.s1_reduce.is_some(),
-                "S1 reduce stage perf should be recorded when S1 runs"
-            );
+            assert!(resp.telemetry.s1_reduce.is_none());
         }
     }
     eprintln!(
@@ -1855,41 +1476,5 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
         degraded_after, 0,
         "network wait must not degrade S1 under default bounded-wait admission"
     );
-    assert!(
-        saw_s1_stages,
-        "_meta[you/reflex].s1_forward_passes should be populated when S1 runs"
-    );
-
-    // BEFORE (simulation of the old policy): a try_acquire permit held across the WHOLE call
-    // (2 s network + ~0.3 s compute). With 4 permits and 16 concurrent calls, most find no free
-    // permit and degrade immediately.
-    let sem = Arc::new(tokio::sync::Semaphore::new(4));
-    let degraded_before = Arc::new(AtomicUsize::new(0));
-    let mut before_tasks = Vec::new();
-    for _ in 0..16 {
-        let sem = sem.clone();
-        let deg = degraded_before.clone();
-        before_tasks.push(tokio::spawn(async move {
-            let permit = sem.try_acquire_owned();
-            if permit.is_err() {
-                deg.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-            let _permit = permit.unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(2300)).await; // network + compute held
-        }));
-    }
-    for t in before_tasks {
-        let _ = t.await;
-    }
-    let degraded_before = degraded_before.load(Ordering::Relaxed);
-    eprintln!("[before] degraded={degraded_before}/16 (old whole-call permit policy)");
-    assert!(
-        degraded_before >= 8,
-        "old policy should degrade most of 16 concurrent calls"
-    );
-    assert!(
-        degraded_after < degraded_before,
-        "new admission must degrade strictly fewer calls"
-    );
+    assert_eq!(hits.load(Ordering::SeqCst), 16);
 }

@@ -6,7 +6,6 @@ pub mod bm25;
 pub mod consolidated;
 pub mod evidence;
 pub mod ffi;
-pub mod harness;
 pub mod judge;
 pub mod page_cache;
 mod passages;

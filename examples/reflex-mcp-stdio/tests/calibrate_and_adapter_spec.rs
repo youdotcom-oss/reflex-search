@@ -4,7 +4,8 @@ use reflex_mcp_stdio::adapter::{
     encode_int8_vec, sign_reflex_adapter_token, verify_reflex_adapter_token,
 };
 use reflex_mcp_stdio::s1_engine::S1Engine;
-use reflex_mcp_stdio::server::{ReflexConfig, ReflexMcpServer};
+use reflex_mcp_stdio::server::ReflexMcpServer;
+use reflex_search::runtime::{ReflexRuntime, RuntimeConfig};
 use rmcp::{
     ServiceExt,
     model::{
@@ -15,6 +16,16 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+
+fn test_server(engine: Option<Arc<S1Engine>>) -> ReflexMcpServer {
+    let config = RuntimeConfig {
+        default_api_key: Some("test-key".into()),
+        ..Default::default()
+    };
+    ReflexMcpServer {
+        runtime: ReflexRuntime::with_engine(config, engine).unwrap(),
+    }
+}
 
 fn cached_model_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
@@ -66,13 +77,7 @@ fn collect_missing_descriptions(node: &Value, path: &str, out: &mut Vec<String>)
 
 #[tokio::test]
 async fn enforces_header_only_adapter_transport_complete_descriptions_and_sep2640_skills() {
-    let srv = ReflexMcpServer::new(
-        ReflexConfig {
-            ydc_api_key: "test-key".to_string(),
-            ..Default::default()
-        },
-        None,
-    );
+    let srv = test_server(None);
 
     let (c_io, s_io) = tokio::io::duplex(256 * 1024);
     tokio::spawn(async move {
@@ -343,13 +348,7 @@ async fn rejects_rollout_traces_with_base_adapter() {
         return;
     };
     let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
-    let srv = ReflexMcpServer::new(
-        ReflexConfig {
-            ydc_api_key: "test-key".to_string(),
-            ..Default::default()
-        },
-        Some(engine),
-    );
+    let srv = test_server(Some(engine));
 
     let (c_io, s_io) = tokio::io::duplex(512 * 1024);
     tokio::spawn(async move {
@@ -373,8 +372,7 @@ async fn rejects_rollout_traces_with_base_adapter() {
                     "tool": "you-search",
                     "arguments": {
                         "intent": "Find FY2025 GAAP Data Center segment operating income",
-                        "round": 1,
-                        "sub_queries": [{ "query": "FY2025 10-K Data Center operating income" }]
+                        "query": "FY2025 10-K Data Center operating income"
                     },
                     "result": {
                         "evidence": [
@@ -386,8 +384,7 @@ async fn rejects_rollout_traces_with_base_adapter() {
                 {
                     "tool": "you-extract",
                     "arguments": {
-                        "document_intent": "Extract FY2025 Data Center operating income",
-                        "round": 2
+                        "requests": [{"url":format!("https://www.sec.gov/Archives/edgar/data/1045810/10k-{i}.htm"),"document_intent":"Extract FY2025 Data Center operating income"}]
                     },
                     "result": {
                         "results": [

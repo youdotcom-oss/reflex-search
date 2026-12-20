@@ -1,8 +1,7 @@
 use reflex_mcp_stdio::schemas::{
     ExtractionSource, FanoutSubQueryInput, KnowledgeMode, KnowledgeQuery, SearchExtractionMode,
-    UnifiedEvidenceItem,
 };
-use reflex_mcp_stdio::search::{compute_suggested_exclude_domains, prepare_fanout_sub_query};
+use reflex_mcp_stdio::search::prepare_fanout_sub_query;
 use reflex_mcp_stdio::ssrf::assert_public_http_url;
 use reflex_mcp_stdio::usage::{
     build_you_usage_meta, merge_billed_usage, parse_billed_usage_header,
@@ -10,7 +9,7 @@ use reflex_mcp_stdio::usage::{
 use serde_json::json;
 
 #[test]
-fn honors_explicit_hybrid_settings_in_every_round() {
+fn honors_explicit_hybrid_settings() {
     let sub_r1 = FanoutSubQueryInput {
         query: "semiconductor tariff exemptions 2026 site:ustr.gov lang:en loc:us".to_string(),
         freshness: None,
@@ -26,7 +25,7 @@ fn honors_explicit_hybrid_settings_in_every_round() {
         crawl_timeout: Some(20),
         exclude_domains: None,
     };
-    let r1 = prepare_fanout_sub_query(&sub_r1, 1).expect("round 1 ok");
+    let r1 = prepare_fanout_sub_query(&sub_r1).unwrap();
     assert_eq!(r1.query, "semiconductor tariff exemptions 2026");
     assert_eq!(r1.include_domains, Some(vec!["ustr.gov".to_string()]));
     assert_eq!(r1.body["count"], json!(40));
@@ -51,7 +50,7 @@ fn honors_explicit_hybrid_settings_in_every_round() {
         crawl_timeout: Some(15),
         exclude_domains: Some(vec!["reuters.com".to_string()]),
     };
-    let r2 = prepare_fanout_sub_query(&sub_r2, 2).expect("round 2 ok");
+    let r2 = prepare_fanout_sub_query(&sub_r2).unwrap();
     assert_eq!(r2.query, "semiconductor tariff schedule filetype:pdf");
     assert_eq!(r2.body["count"], json!(30));
     assert_eq!(r2.body["crawl_timeout"], json!(15));
@@ -70,114 +69,7 @@ fn honors_explicit_hybrid_settings_in_every_round() {
         extraction_source: Some(ExtractionSource::Fetch),
         ..sub_r2
     };
-    assert!(prepare_fanout_sub_query(&bad_r2, 2).is_err());
-}
-
-#[test]
-fn suggested_exclude_domains_protects_mandatory_site_subdomains_and_single_hit_hosts() {
-    let subs = vec![
-        FanoutSubQueryInput {
-            query: "site:fcc.gov W6XY".to_string(),
-            freshness: None,
-            offset: None,
-            count: None,
-            extraction: None,
-            extraction_source: None,
-            knowledge: None,
-            safesearch: None,
-            crawl_timeout: None,
-            exclude_domains: None,
-        },
-        FanoutSubQueryInput {
-            query: "SNB CPI 2022".to_string(),
-            freshness: None,
-            offset: None,
-            count: None,
-            extraction: None,
-            extraction_source: None,
-            knowledge: None,
-            safesearch: None,
-            crawl_timeout: None,
-            exclude_domains: None,
-        },
-    ];
-    let evidence = vec![
-        UnifiedEvidenceItem::WebHighlight {
-            source_id: String::new(),
-            url: "https://wireless2.fcc.gov/license/814907".to_string(),
-            domain: "wireless2.fcc.gov".to_string(),
-            title: "W6XY License".to_string(),
-            highlights: "Active amateur radio license.".to_string(),
-            page_age: None,
-            matched_query: "W6XY".to_string(),
-            branch_hits: None,
-            relevance_score: 0.9,
-            worth_reading_prob: None,
-        },
-        UnifiedEvidenceItem::WebHighlight {
-            source_id: String::new(),
-            url: "https://wireless2.fcc.gov/license/814907/history".to_string(),
-            domain: "wireless2.fcc.gov".to_string(),
-            title: "W6XY History".to_string(),
-            highlights: "Renewal history.".to_string(),
-            page_age: None,
-            matched_query: "W6XY".to_string(),
-            branch_hits: None,
-            relevance_score: 0.86,
-            worth_reading_prob: None,
-        },
-        UnifiedEvidenceItem::WebHighlight {
-            source_id: String::new(),
-            url: "https://en.wikipedia.org/wiki/Swiss_National_Bank".to_string(),
-            domain: "en.wikipedia.org".to_string(),
-            title: "Swiss National Bank".to_string(),
-            highlights: "Central bank of Switzerland.".to_string(),
-            page_age: None,
-            matched_query: "SNB CPI 2022".to_string(),
-            branch_hits: None,
-            relevance_score: 0.85,
-            worth_reading_prob: None,
-        },
-        UnifiedEvidenceItem::WebHighlight {
-            source_id: String::new(),
-            url: "https://www.snb.ch/en/cpi-2022".to_string(),
-            domain: "snb.ch".to_string(),
-            title: "SNB Annual Report".to_string(),
-            highlights: "CPI averaged 2.8%.".to_string(),
-            page_age: None,
-            matched_query: "SNB CPI 2022".to_string(),
-            branch_hits: None,
-            relevance_score: 0.88,
-            worth_reading_prob: None,
-        },
-        UnifiedEvidenceItem::WebHighlight {
-            source_id: String::new(),
-            url: "https://www.snb.ch/en/cpi-table-2022".to_string(),
-            domain: "snb.ch".to_string(),
-            title: "SNB Monthly CPI Table".to_string(),
-            highlights: "Monthly CPI breakdown.".to_string(),
-            page_age: None,
-            matched_query: "SNB CPI 2022".to_string(),
-            branch_hits: None,
-            relevance_score: 0.84,
-            worth_reading_prob: None,
-        },
-    ];
-    let rec_urls = vec![
-        "https://wireless2.fcc.gov/license/814907".to_string(),
-        "https://en.wikipedia.org/wiki/Swiss_National_Bank".to_string(),
-        "https://www.snb.ch/en/cpi-2022".to_string(),
-    ];
-
-    let suggested = compute_suggested_exclude_domains(
-        "Check W6XY license on site:fcc.gov and SNB 2022 CPI",
-        &subs,
-        &evidence,
-        &rec_urls,
-        &[],
-    );
-    // Repeated non-mandatory host (>= 2 hits) is suggested; mandatory `site:fcc.gov` subdomain & single-hit host are preserved
-    assert_eq!(suggested, vec!["snb.ch".to_string()]);
+    assert!(prepare_fanout_sub_query(&bad_r2).is_err());
 }
 
 #[test]

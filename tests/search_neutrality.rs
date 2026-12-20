@@ -1,14 +1,14 @@
-use reflex_search::{
-    schemas::PerceivedDifficulty::{Hard, Medium},
-    search::compute_recommended_next_difficulty,
-    tool_specs::{canonical_extract_contract, canonical_search_contract},
-};
+use reflex_search::tool_specs::{ToolProjection, project_tool_contracts};
 
 #[test]
 fn tool_instructions_do_not_seed_source_hosts() {
-    for tool in [canonical_search_contract(), canonical_extract_contract()] {
-        for word in tool
-            .description
+    for tool in project_tool_contracts(ToolProjection::Mcp, false)
+        .as_array()
+        .unwrap()
+    {
+        for word in tool["description"]
+            .as_str()
+            .unwrap()
             .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '-' | '_'))
         {
             if let Some((host, suffix)) = word.trim_end_matches('.').rsplit_once('.') {
@@ -19,11 +19,4 @@ fn tool_instructions_do_not_seed_source_hosts() {
             }
         }
     }
-}
-
-#[test]
-fn follow_up_breadth_uses_structure_not_trigger_words() {
-    let breadth = |intent| compute_recommended_next_difficulty(Medium, 1, intent, Some(0.2), 1);
-    assert_eq!(breadth("Compare the labels"), breadth("Inspect the labels"));
-    assert_eq!(breadth("名札は？ 在庫は？"), Hard);
 }

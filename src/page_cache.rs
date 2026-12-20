@@ -1,6 +1,5 @@
 //! Bounded ZDR-safe in-memory LRU cache (`<= 128 MB`) for public extracted webpages and PDFs.
 
-use crate::search::dedupe_url_key;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -28,12 +27,23 @@ pub struct PublicPageLru {
     total_bytes: usize,
 }
 
+// Search result fusion is intentionally looser than fetch identity. Never fold path/query
+// case, ports, schemes or trailing slashes. Keep hash routes distinct from document anchors.
+pub(crate) fn document_url(url: &str) -> &str {
+    match url.split_once('#') {
+        Some((base, anchor)) if !anchor.starts_with(['/', '!']) => base,
+        _ => url,
+    }
+}
+
 impl PublicPageLru {
     fn cache_key(url: &str, formats: &[&str]) -> String {
         let mut sorted = formats.to_vec();
         sorted.sort_unstable();
         let mut h = Sha256::new();
-        h.update(format!("{}|{}", dedupe_url_key(url), sorted.join(",")).as_bytes());
+        h.update(document_url(url).as_bytes());
+        h.update([0]);
+        h.update(sorted.join(",").as_bytes());
         let d = h.finalize();
         let mut hex = String::with_capacity(64);
         for b in d {
