@@ -83,7 +83,13 @@ fn bundled_skill_documents_the_actual_calibration_contract() {
     use reflex_search::skills::read_skill_file;
     let contract = read_skill_file("skill://you-calibrate/references/contract.md")
         .expect("Reflex Search reference");
-    for term in ["d0-v1", "candidate_id", "DocToScore", "group_id"] {
+    for term in [
+        "Reflex Search model",
+        "encoder_fingerprint",
+        "candidate_id",
+        "DocToScore",
+        "group_id",
+    ] {
         assert!(contract.contains(term));
     }
     assert!(read_skill_file("skill://you-calibrate/scripts/audit.py").is_some());

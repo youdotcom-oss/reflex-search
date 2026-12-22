@@ -102,7 +102,7 @@ Discover supported settings at `tools/list` → `you-search` → `_meta["com.you
 
 **Upgrading from SDK 0.7.0:** pair SDK 1.0.1 with model 1.0.0. If you set `S1_ARTIFACT_DIR`, use a separate directory for the new bundle so older processes keep their original calibration. The new `calibration.json` includes the ten extraction heads; do not apply a second correction. The encoder fingerprint is unchanged.
 
-Register `you-search` and `you-extract` by their exact MCP names. Remove `sub_queries`, progression fields and calls to the C ABI `harness` operation. The host now tracks prior reads, chooses follow-up actions and enforces retention policy. Regenerate serialized plans rather than reusing old ones. Search and extraction report `you/reflex.schema_version` `1.0.0`; calibration still reports `d0-v1`.
+Register `you-search` and `you-extract` by their exact MCP names. Remove `sub_queries`, progression fields and calls to the C ABI `harness` operation. The host now tracks prior reads, chooses follow-up actions and enforces retention policy. Regenerate serialized plans rather than reusing old ones. Search and extraction report `you/reflex.schema_version` `1.0.0`. For custom adapters, check that `encoder_fingerprint` matches the [Reflex Search model](https://huggingface.co/youdotcom/reflex-search) loaded by the receiving runtime.
 
 | Existing workflow | Reflex equivalent |
 | --- | --- |
