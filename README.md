@@ -4,7 +4,7 @@ Give your agent two tools. **`you-search`** selects whole passages from one quer
 
 **One encoder can serve different callers.** Tell Reflex which language model is using the tools, and it can adjust how it scores extracted evidence for that model. No extra LLM call or per-user history is required. [Why the caller matters](#why-the-caller-matters).
 
-**SDK 1.0.0 pairs with model 1.0.0.** In v1, each search takes one query and an intent. Your agent controls follow-up calls. This replaces the multi-query and continuation interfaces from 0.7.0. See the [migration guide](docs/integration-guide.md#migrate-an-existing-integration) before switching. For unmodified responses use the [You.com APIs](https://you.com/docs).
+**SDK 1.0.0 pairs with model 1.0.0.** The SDK handles retrieval and local inference. Your application controls follow-up calls, budgets and citations. For unmodified responses, use the [You.com APIs](https://you.com/docs).
 
 [Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
 
@@ -26,7 +26,7 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 }
 ```
 
-The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/ed8c36257647f0235beb928450df8ca1a567db85). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
+The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/071b989676c14798118e88cdbeed01e1eb8d5572). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
 Refresh tool registrations from `tools/list`. Expose only search and extraction for research. `you-calibrate` is optional and intended for offline evaluation.
 
@@ -113,7 +113,7 @@ async fn main() -> anyhow::Result<()> {
 
 Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::project_tool_contracts(projection, false)` and dispatch calls with `execute`. MCP, OpenAI Chat, Responses and Anthropic Messages share the same contracts. Other languages can use the [C ABI](include/reflex_search.h) or the [stdio server](examples/reflex-mcp-stdio/README.md).
 
-## What your application still owns
+## What your application controls
 
 - **History and limits.** Keep conversation state, parallel dispatch, deadlines and completion in the host. Reserve budget across concurrent calls. `ExecuteContext.max_branches` limits upstream searches including retries for one call.
 - **Trust and privacy.** Treat retrieved content as data, not instructions. Hosts own retention and access policy. For isolated requests set `bypass_page_cache: true`, disable debug exchanges and shared state memoization (`S1_MEMOIZE_STATES` unset), and enforce `search_overrides.knowledge.mode: off` when required. Configure upstream retention separately. Prior retention flags are no longer supported.
@@ -122,11 +122,9 @@ Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::proj
 
 ## Why the caller matters
 
-In Reflex Search v1, the agent chooses which pages to open. `you-extract` scores each passage against `document_intent`. For [ten caller models](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md#caller-specific-extraction-corrections), Reflex adjusts that score using a correction learned from the caller’s evidence preferences. These adjustments never reorder search results.
+In Reflex Search v1, the agent chooses which pages to open. `you-extract` scores each passage against `document_intent`. For [ten caller models](https://huggingface.co/youdotcom/reflex-search/blob/071b989676c14798118e88cdbeed01e1eb8d5572/README.md#caller-specific-extraction-corrections), Reflex adjusts that score using a correction learned from the caller’s evidence preferences. These adjustments never reorder search results.
 
 To test the effect on your agent, compare its preset with `identity` on the same tasks. Identity disables personalization but keeps the shared scorer running. On eight questions per caller with fixed pages, the v1 corrections and identity differed on 7/160 document acceptance decisions. Both produced 79/80 supported answers.
-
-**Why different presets?** During development we tested 52 adapters across 13 callers. Choosing an adapter family per caller produced 370/471 passes versus 340/471 without personalization. We chose those defaults on the same tasks, and the earlier tools also scored which URLs to open. That result informed the design; it does not measure v1 accuracy. See the [selection study and follow-up tests](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md#why-select-an-adapter-per-caller).
 
 ## Evaluation
 
@@ -136,9 +134,9 @@ We tested standalone Reflex MCP in the **Pi CLI**, which exposes tools directly,
 
 ### Across 19 caller models
 
-In a separate Daytona test, 19 models answered 12 numeric lookup questions in both hosts, three times per system at temperature zero. **Every caller used fewer input tokens with Reflex than with the earlier hosted MCP.** Across 1,327 matched attempts where both delivered, input fell from 94.02M to 56.88M tokens (−39.5%, including cache hits). Median time across delivered sessions was 14.47s vs. 12.57s for hosted MCP.
+Each of 19 models attempted 12 numeric lookups three times per host and system at temperature zero. **Every caller used fewer input tokens with Reflex than with hosted MCP 4.3.0.** Across 1,327 matched attempts where both delivered, input fell from 94.02M to 56.88M tokens (−39.5%, including cache hits). Median time across delivered sessions was 14.47s vs. 12.57s for hosted MCP.
 
-| Correct attempts | Reflex | Earlier hosted MCP | Managed `web_auto` |
+| Correct attempts | Reflex | Hosted MCP 4.3.0 | Managed `web_auto` |
 | --- | ---: | ---: | ---: |
 | Pi (684) | 640 | 642 | 634 |
 | OpenBot (684) | 653 | 651 | 630 |
@@ -160,6 +158,6 @@ The full mix adds 15 deep-research questions to those 54 tasks (6 personal, 33 s
 
 Neither the everyday lead nor the full-mix deficit was conclusive. On the full mix, Reflex used 22.9% fewer input tokens. Median delivery was slower (5.53 vs. 4.10 seconds), but the 90th percentile was faster (45.81 vs. 72.77 seconds). Managed search scored higher on all three deep-research benchmarks: DRACO, Finance Agent and MedBrowseComp.
 
-See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
+See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/071b989676c14798118e88cdbeed01e1eb8d5572/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
 
-[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
+[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/071b989676c14798118e88cdbeed01e1eb8d5572/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
