@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 pub(crate) const REFLEX_MODEL_ID: &str = "reflex-search-1.0.0";
 const MODEL_CACHE_VERSION: &str = "v1.0.0";
 pub const REFLEX_MODEL_REPO: &str = "youdotcom/reflex-search";
-pub const REFLEX_MODEL_REV: &str = "86add6fd853b07e88341bd77e3ab39b6c8d0049d";
+pub const REFLEX_MODEL_REV: &str = "ed8c36257647f0235beb928450df8ca1a567db85";
 
 /// Canonical 10-file `youdotcom/reflex-search` manifest and SHA-256 digests.
 pub const REFLEX_FILES: &[(&str, &str)] = &[

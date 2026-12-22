@@ -4,7 +4,7 @@ Give your agent two tools. **`you-search`** selects whole passages from one quer
 
 **One encoder can serve different callers.** Tell Reflex which language model is using the tools, and it can adjust how it scores extracted evidence for that model. No extra LLM call or per-user history is required. [Why the caller matters](#why-the-caller-matters).
 
-**SDK 1.0.0 pairs with model 1.0.0.** The Atomic Field contract replaces the multi-query and continuation interfaces from 0.7.0. See the [migration guide](docs/integration-guide.md#migrate-an-existing-integration) before switching. For unmodified responses use the [You.com APIs](https://you.com/docs).
+**SDK 1.0.0 pairs with model 1.0.0.** In v1, each search takes one query and an intent. Your agent controls follow-up calls. This replaces the multi-query and continuation interfaces from 0.7.0. See the [migration guide](docs/integration-guide.md#migrate-an-existing-integration) before switching. For unmodified responses use the [You.com APIs](https://you.com/docs).
 
 [Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
 
@@ -26,7 +26,7 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 }
 ```
 
-The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/86add6fd853b07e88341bd77e3ab39b6c8d0049d). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
+The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/ed8c36257647f0235beb928450df8ca1a567db85). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
 Refresh tool registrations from `tools/list`. Expose only search and extraction for research. `you-calibrate` is optional and intended for offline evaluation.
 
@@ -122,16 +122,11 @@ Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::proj
 
 ## Why the caller matters
 
-Kimi K3 and Kimi K3.1 Pro each passed 28 of 36 tasks with personalization off. A learned correction to the decision to open a page brought K3 to 31 passes but dropped K3.1 Pro to 26. Adding a contrastive weight-space programming (WSP) edit brought K3.1 Pro to 33. We kept different defaults for the two callers.
+In Reflex Search v1, the agent chooses which pages to open. `you-extract` scores each passage against `document_intent`. For [ten caller models](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md#caller-specific-extraction-corrections), Reflex adjusts that score using a correction learned from the caller’s evidence preferences. These adjustments never reorder search results.
 
-That was part of a Daytona study with the shared D0 model frozen. We tested 52 adapters across 13 callers: policy thresholds, learned corrections, corrections with WSP, and policies combined with learned corrections. Across 471 comparable caller–task pairs, the best single adapter family produced 347 passes versus 340 for `identity`. **Selecting a family per caller produced 370/471 passes (78.56% vs. 72.19%).** Eleven callers improved and two tied. We selected and scored those defaults on the same tasks, so the 6.37-point gain is a discovery result, not a v1 performance estimate.
+To test the effect on your agent, compare its preset with `identity` on the same tasks. Identity disables personalization but keeps the shared scorer running. On eight questions per caller with fixed pages, the v1 corrections and identity differed on 7/160 document acceptance decisions. Both produced 79/80 supported answers.
 
-**What runs in v1?** Atomic uses the same D0 model. Search keeps upstream order instead of predicting which URLs to open. Extraction applies relevant policy thresholds and, for [ten caller models](https://huggingface.co/youdotcom/reflex-search/blob/86add6fd853b07e88341bd77e3ab39b6c8d0049d/README.md#caller-specific-extraction-corrections), a learned correction to the passage score. Set `identity` to keep the shared scorer and switch off personalization.
-
-We tested Atomic against that control twice:
-
-- **Live web, four callers:** the earlier presets produced 805/1,200 evidence-supported passes vs. 787/1,200 for identity. The +1.5-point difference was inconclusive (95% paired interval −1.2 to +4.1).
-- **Fixed pages, ten callers:** with the v1 extraction corrections, 7/160 document acceptance decisions differed from identity. Both settings produced 79/80 supported answers. The previous defaults also scored 79/80.
+**Why different presets?** During development we tested 52 adapters across 13 callers. Choosing an adapter family per caller produced 370/471 passes versus 340/471 without personalization. We chose those defaults on the same tasks, and the earlier tools also scored which URLs to open. That result informed the design; it does not measure v1 accuracy. See the [selection study and follow-up tests](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md#why-select-an-adapter-per-caller).
 
 ## Evaluation
 
@@ -165,6 +160,6 @@ The full mix adds 15 deep-research questions to those 54 tasks (6 personal, 33 s
 
 Neither the everyday lead nor the full-mix deficit was conclusive. On the full mix, Reflex used 22.9% fewer input tokens. Median delivery was slower (5.53 vs. 4.10 seconds), but the 90th percentile was faster (45.81 vs. 72.77 seconds). Managed search scored higher on all three deep-research benchmarks: DRACO, Finance Agent and MedBrowseComp.
 
-See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/86add6fd853b07e88341bd77e3ab39b6c8d0049d/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
+See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
 
-[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/86add6fd853b07e88341bd77e3ab39b6c8d0049d/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
+[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/ed8c36257647f0235beb928450df8ca1a567db85/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
