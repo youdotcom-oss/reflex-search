@@ -1,7 +1,8 @@
 //! Stateless ~3-5 KB HMAC-SHA256 `rxa1` adapter codec, OOD-guarded `st.z` shifter,
 //! built-in per-model MCP Resources, and 5-fold CV + 95% Wilson calibrator (1:1 parity with TypeScript).
 
-pub(crate) mod d0;
+pub(crate) mod calibration;
+mod climb;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::{Mutex, OnceLock};
@@ -86,10 +87,10 @@ pub struct AdapterPolicyWire {
     pub early_worth_milli: Option<[u16; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused_read_cap: Option<u8>,
-    /// Maximum parallel sub-queries allowed on `round >= 2` when `perceived_difficulty` is `"hard"` (`4..12`).
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round2_hard_ceiling: Option<u8>,
-    /// Maximum `recommended_extract_urls` emitted on `round >= 3` (`0..3`) to curb or encourage late-turn reading.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round3_max_extract_urls: Option<u8>,
     /// BM25 score ratio (`0.35..0.85`, default `0.58`) required to unlock a second disjoint window on non-`"hard"` extracts.
@@ -101,13 +102,13 @@ pub struct AdapterPolicyWire {
     /// Per-model `intent_match_score` floor (`0.38..0.62`) required for non-root extracted documents to pass `meets_intent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_meets_intent_floor: Option<f64>,
-    /// Earliest search round (`1..10`) at which Gate 2 may transition non-empty returns from `"read"` to `"answer"` or `"stop"`.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_answer_round: Option<u8>,
-    /// Search round (`4..9`) at which broad multi-facet searches begin tapering from `"read"` to `"answer"` when coverage suffices.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broad_taper_round: Option<u8>,
-    /// Per-model Round-1 `P(highlights_sufficient)` floor (`0.50..1.00`) required before Gate 2 may emit `"answer"` on Turn 1 via the sufficiency probe. `1.0` disables the Round-1 probe path entirely for this model.
+    /// Reserved signed preset field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r1_highlight_floor: Option<f64>,
 }
@@ -198,37 +199,6 @@ impl VerifiedReflexAdapter {
     }
 }
 
-fn f32_to_f16_bits(val: f32) -> u16 {
-    if val.is_nan() {
-        return 0x7e00;
-    }
-    let sign = if val.is_sign_negative() { 0x8000u16 } else { 0 };
-    let abs = val.abs() as f64;
-    if !abs.is_finite() {
-        return sign | 0x7c00;
-    }
-    if abs == 0.0 {
-        return sign;
-    }
-    if abs >= 65504.0 {
-        return sign | 0x7bff;
-    }
-    if abs < 2f64.powi(-14) {
-        let sub = (abs / 2f64.powi(-24)).round() as u16;
-        return sign | (sub & 0x03ff);
-    }
-    let exp = abs.log2().floor() as i32;
-    let mant = ((abs / 2f64.powi(exp) - 1.0) * 1024.0).round() as i32;
-    if mant >= 1024 {
-        let next_exp = exp + 1;
-        if next_exp > 15 {
-            return sign | 0x7bff;
-        }
-        return sign | (((next_exp + 15) as u16) << 10);
-    }
-    sign | (((exp + 15) as u16) << 10) | ((mant as u16) & 0x03ff)
-}
-
 fn f16_bits_to_f32(bits: u16) -> f32 {
     let sign = if (bits & 0x8000) == 0 {
         1.0f64
@@ -251,14 +221,6 @@ fn f16_bits_to_f32(bits: u16) -> f32 {
         };
     }
     (sign * 2f64.powi(exp - 15) * (1.0 + frac / 1024.0)) as f32
-}
-
-pub fn encode_float16_vec(vec: &[f32]) -> String {
-    let mut buf = Vec::with_capacity(vec.len() * 2);
-    for &v in vec {
-        buf.extend_from_slice(&f32_to_f16_bits(v).to_le_bytes());
-    }
-    B64_STD.encode(buf)
 }
 
 pub fn decode_float16_vec(b64: &str, expected_dim: usize) -> Result<Vec<f32>> {
@@ -351,7 +313,7 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
     if let Some(cap) = focused_read_cap {
         ensure!(
             wire.encoder_fingerprint.starts_with("d0:") && (1..=2).contains(&cap),
-            "invalid D0 focused read policy"
+            "invalid Reflex Search focused read policy"
         );
     }
     let early_worth_milli = p.early_worth_milli;
@@ -667,75 +629,6 @@ pub fn is_state_in_adapter_domain(
     best_cos >= adapter.nn_floor
 }
 
-/// Probability that the research intent is **set-shaped** (its answer is an exhaustive set of items or
-/// their count), from the fitted `set_shape` directional head over the frozen intent/summary state `z`.
-///
-/// Returns `None` when no `set_shape` head is installed (legacy behavior: caller falls back to its own
-/// heuristic/classifier). Language-agnostic: the head is a linear probe on multilingual
-/// `embeddinggemma-2` geometry, not on lexical cues. `p_base` should be the caller's prior
-/// (e.g. `0.5` for a neutral prior, or a base-rate prior); the head applies its zero-centered
-/// residual with `delta_b == 0` exactly like the per-model decision heads.
-pub fn set_shape_probability(
-    p_base: f64,
-    state_z: Option<&[f32]>,
-    adapter: Option<&VerifiedReflexAdapter>,
-) -> Option<f64> {
-    let ad = adapter?;
-    let _ = ad.set_shape.as_ref()?;
-    Some(apply_adapter_prob_shift(
-        p_base,
-        state_z,
-        ad.set_shape.as_ref(),
-        Some(ad),
-    ))
-}
-
-/// Whether the intent is set-shaped at the given probability threshold (default operating point `0.5`).
-pub fn is_set_shaped(
-    p_base: f64,
-    state_z: Option<&[f32]>,
-    adapter: Option<&VerifiedReflexAdapter>,
-    threshold: f64,
-) -> Option<bool> {
-    set_shape_probability(p_base, state_z, adapter).map(|p| p >= threshold)
-}
-
-/// Calibrated Round-1 `P(highlights_sufficient | summary_z)` (`0..1`) over the `768`-d Gate-2
-/// summary embedding (`0.0 ms` extra encoder latency).
-///
-pub fn r1_highlights_sufficient_prob(
-    state_z: Option<&[f32]>,
-    artifact_cal: Option<&serde_json::Value>,
-) -> Option<f64> {
-    if std::env::var("REFLEX_DISABLE_R1_PROBE")
-        .ok()
-        .is_some_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
-    {
-        return None;
-    }
-    let z = state_z?;
-    if z.len() < STATE_DIM {
-        return None;
-    }
-
-    if let Some(cfg) = artifact_cal.and_then(|c| c.get("r1_highlights_sufficient")) {
-        if cfg.as_bool() == Some(false) {
-            return None;
-        }
-        let w_i8 = cfg.get("w_i8").and_then(serde_json::Value::as_str)?;
-        let scale = cfg.get("w_scale").and_then(serde_json::Value::as_f64)?;
-        let bias = cfg
-            .get("bias")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(0.0);
-        let w = decode_int8_vec(w_i8, scale, STATE_DIM).ok()?;
-        let logit = (dot768(&w, z) + bias).clamp(-14.0, 14.0);
-        return Some(1.0 / (1.0 + (-logit).exp()));
-    }
-
-    None
-}
-
 pub fn apply_adapter_prob_shift(
     p_base: f64,
     state_z: Option<&[f32]>,
@@ -770,103 +663,127 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         slug: "mercury-3",
         display_name: "Mercury 3",
         aliases: &["inception/mercury-3"],
-        summary: "mercury-3: D0 caller preset.",
+        summary: "mercury-3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "muse-wonder-1.0",
         display_name: "Muse Wonder 1.0",
         aliases: &["muse-wonder", "meta/muse-wonder"],
-        summary: "muse-wonder-1.0: D0 identity.",
+        summary: "muse-wonder-1.0: Reflex Search identity.",
+    },
+    ModelCatalogEntry {
+        slug: "muse-ember-1.1",
+        display_name: "Muse Ember 1.1",
+        aliases: &["meta/muse-ember-1.1"],
+        summary: "muse-ember-1.1: Reflex Search identity.",
     },
     ModelCatalogEntry {
         slug: "muse-ember-1.0",
         display_name: "Muse Ember 1.0",
         aliases: &["muse-ember", "meta/muse-ember"],
-        summary: "muse-ember-1.0: D0 identity.",
+        summary: "muse-ember-1.0: Reflex Search identity.",
     },
     ModelCatalogEntry {
         slug: "muse-spark-1.3",
         display_name: "Muse Spark 1.3",
         aliases: &["muse-spark", "meta/muse-spark-1.3"],
-        summary: "muse-spark-1.3: D0 identity.",
+        summary: "muse-spark-1.3: Reflex Search identity.",
+    },
+    ModelCatalogEntry {
+        slug: "deepseek-v4.1-flash-1214",
+        display_name: "DeepSeek V4.1 Flash 1214",
+        aliases: &[],
+        summary: "deepseek-v4.1-flash-1214: Reflex Search caller preset.",
+    },
+    ModelCatalogEntry {
+        slug: "deepseek-v4.1-flash-1017",
+        display_name: "DeepSeek V4.1 Flash 1017",
+        aliases: &[],
+        summary: "deepseek-v4.1-flash-1017: Reflex Search caller preset.",
+    },
+    ModelCatalogEntry {
+        slug: "ergo-1.0",
+        display_name: "Ergo 1.0",
+        aliases: &[],
+        summary: "ergo-1.0: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "deepseek-v4.1-flash",
         display_name: "DeepSeek V4.1 Flash",
         aliases: &["deepseek/deepseek-v4.1-flash"],
-        summary: "deepseek-v4.1-flash: D0 caller preset.",
+        summary: "deepseek-v4.1-flash: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "deepseek-v4-pro",
         display_name: "DeepSeek V4 Pro",
         aliases: &["deepseek/deepseek-v4-pro"],
-        summary: "deepseek-v4-pro: D0 caller preset.",
+        summary: "deepseek-v4-pro: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen4-max",
         display_name: "Qwen4 Max",
         aliases: &["qwen/qwen4-max"],
-        summary: "qwen4-max: D0 caller preset.",
+        summary: "qwen4-max: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen3.8-max",
         display_name: "Qwen3.8 Max",
         aliases: &["qwen/qwen3.8-max-0902"],
-        summary: "qwen3.8-max: D0 caller preset.",
+        summary: "qwen3.8-max: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "qwen3.8-flash",
         display_name: "Qwen3.8 Flash",
         aliases: &["qwen/qwen3.8-flash", "qwen3.8-27b"],
-        summary: "qwen3.8-flash: D0 caller preset.",
+        summary: "qwen3.8-flash: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "kimi-k3.1-pro",
         display_name: "Kimi K3.1 Pro",
         aliases: &["moonshotai/kimi-k3.1-pro"],
-        summary: "kimi-k3.1-pro: D0 caller preset.",
+        summary: "kimi-k3.1-pro: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "kimi-k3",
         display_name: "Kimi K3",
         aliases: &["moonshotai/kimi-k3"],
-        summary: "kimi-k3: D0 caller preset.",
+        summary: "kimi-k3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.4",
         display_name: "GLM 5.4",
         aliases: &["z-ai/glm-5.4"],
-        summary: "glm-5.4: D0 caller preset.",
+        summary: "glm-5.4: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.3",
         display_name: "GLM 5.3",
         aliases: &["z-ai/glm-5.3"],
-        summary: "glm-5.3: D0 caller preset.",
+        summary: "glm-5.3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "glm-5.3-flash",
         display_name: "GLM 5.3 Flash",
         aliases: &["z-ai/glm-5.3-flash"],
-        summary: "glm-5.3-flash: D0 caller preset.",
+        summary: "glm-5.3-flash: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "beam-501b-a23b",
         display_name: "Beam 501B-A23B",
         aliases: &["reflection/beam-1.0-501b-a23b"],
-        summary: "beam-501b-a23b: D0 caller preset.",
+        summary: "beam-501b-a23b: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "minimax-m3",
         display_name: "MiniMax M3",
         aliases: &["minimax/minimax-m3"],
-        summary: "minimax-m3: D0 caller preset.",
+        summary: "minimax-m3: Reflex Search caller preset.",
     },
     ModelCatalogEntry {
         slug: "gpt-oss-120b",
         display_name: "GPT-OSS 120B",
         aliases: &["openai/gpt-oss-120b"],
-        summary: "gpt-oss-120b: D0 identity.",
+        summary: "gpt-oss-120b: Reflex Search identity.",
     },
 ];
 
@@ -1119,7 +1036,7 @@ pub fn list_reflex_adapter_resources() -> Vec<AdapterResourceDescriptor> {
         uri: "reflex://adapters/catalog".to_string(),
         name: "reflex-adapters-catalog".to_string(),
         title: "Reflex Per-Model Adapter Catalog".to_string(),
-        description: "Index of pre-calibrated ~3-5 KB stateless ZDR adapters for Reflex callers."
+        description: "Index of pre-calibrated ~3-5 KB stateless adapters for Reflex callers."
             .to_string(),
         mime_type: "application/json",
     });
@@ -1215,7 +1132,7 @@ pub fn read_reflex_adapter_resource_with_artifact(
             "slug": "identity",
             "display_name": "Identity (Unshifted Default Reflex Heads)",
             "aliases": ["identity"],
-            "summary": "Pure pass-through to the default D0 Reflex decision heads and harness (zero probability shift, zero policy overrides; default for unknown models).",
+            "summary": "Shared behavior without caller-specific shifts or overrides. Default for unknown models.",
             "identity": true,
             "encoder_fingerprint": active_fp,
             "kid": kid,

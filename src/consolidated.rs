@@ -1,4 +1,4 @@
-//! The canonical D0 search state and candidate spans.
+//! The canonical Reflex Search search state and candidate spans.
 //!
 //! ```text
 //! title: fanout_summary | text: Intent: ...
@@ -70,7 +70,7 @@ pub struct ConsCandidate {
     pub primary: String,
 }
 
-/// Exact fused state used by D0 inference and calibration.
+/// Exact fused state used by Reflex Search inference and calibration.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Gate2Context {
     pub candidates: Vec<ConsCandidate>,
@@ -131,7 +131,7 @@ pub fn build_tokens(
     let prefix_chars = prefix.chars().count();
     let head_full = format!("{prefix}{header}");
     // Header piece: tokenised with its prefix, as every state is; `<eos>` dropped.
-    let (mut ids, mut content_mask, _) = engine.d0_tokenize_with_ends(prefix_chars, &head_full);
+    let (mut ids, mut content_mask, _) = engine.tokenize_with_ends(prefix_chars, &head_full);
     ids.pop();
     content_mask.pop();
     let header_tokens = ids.len();
@@ -144,7 +144,7 @@ pub fn build_tokens(
     let mut blocks: Vec<Vec<usize>> = Vec::with_capacity(lines.len() + 1);
     for line in lines {
         let piece = format!("\n{line}");
-        let piece_ids = engine.d0_encode_piece(&piece);
+        let piece_ids = engine.encode_piece(&piece);
         let start = ids.len();
         ids.extend_from_slice(&piece_ids);
         content_mask.extend(std::iter::repeat_n(true, piece_ids.len()));
@@ -152,7 +152,7 @@ pub fn build_tokens(
         blocks.push((start..ids.len()).collect());
         spans.push((start, ids.len()));
     }
-    let (_, eos) = engine.d0_bos_eos();
+    let (_, eos) = engine.bos_eos();
     blocks.push(vec![ids.len()]);
     positions.push(header_tokens);
     ids.push(eos);

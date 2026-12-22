@@ -1,18 +1,43 @@
-# Runtime contract check
+# Calibration contract
 
-Check the actual server build, advertised schema, runtime guard, fingerprint, and a negative fixture. Stop if unclear. Historical documentation can disagree with the executing build. A local diagnostic is not a token-generation endpoint.
+## Check access first
 
-## D0 v0.5.0 · SDK v0.7.0
+- **Embedded SDK:** `ReflexRuntime::calibrate` and the C ABI `calibrate` operation fit in process using the loaded model. They don't fetch training data. A checkout alone is not a running model.
+- **Reference stdio:** Check `tools/list` for `you-calibrate`, `caller_model` and the case `split` field. The server requires a configured You.com API key and loaded weights.
+- **Remote MCP:** Check operator authorization, supported schemas, retention and adapter transport. Sending a case transmits its contents to that server. A published skill doesn't imply the fitting tool is enabled.
 
-The `d0-v1` fitter with `d0:` fingerprint takes 1–300 `cases` of one target. Each needs nonempty `group_id`, Boolean `outcome`, matching `doc_kind`, and `text` containing the exact serialized payload below. Optional weight 0.1–5. Use trusted, model-attributable utility judgments, not model recommendations. Never infer utility from extraction, noncitation, a passing task, the last search or missing data.
+Use a trusted host that keeps the response private. Tool results can contain signed tokens. If the client forwards them to an agent or logs them, stop at diagnosis. Never submit credentials, raw traces, customer data without authorization, evaluation-only material or unverifiable labels.
 
-|target|doc_kind|payload encoded as JSON string in text|
-|---|---|---|
-|worth_reading|search_hit|Object with `context` (complete captured Gate2Context) and `candidate_id` (web finalist in that exact list)|
-|extract_relevance|extracted_doc|Exact displayed DocToScore with successful extraction, objective and selected Markdown|
+## Caller-specific extraction
 
-No synthesized list from a response, fabricated activations, `rollouts`, `items`, `base_adapter`, `preset_base`, `policy_overrides` or stopping labels. **This fitter does not mint policy-only challengers.** Those require a separate local experimental configuration. If source captures are absent, stop at diagnosis. Segregate per caller and harness externally. Do not transmit study cases to a public service.
+The request takes `target: "extract_relevance"`, the exact `caller_model` ID and 1–300 `cases` total (16 MiB request limit). Use one caller and harness per request. Each `text` is the JSON serialization of the exact `DocToScore` passed to the scorer: `url`, `title`, `document_intent`, `extracted: true` and nonempty selected `markdown`. Do not substitute a search hit, full raw page, or a truncated chat rendering. `text` is limited to 131,072 UTF-8 bytes. Optional `weight` (0.1–5, default 1) affects fitting, not the counts used for acceptance.
 
-The runtime attempts fitting at ≥60 cases, ≥10 groups and ≥5 examples of each class. Five grouped folds evaluate the quantized correction; Brier delta ≤−.003, ECE ≤.08 and group-win Wilson lower bound ≥.52 are internal checks only. Validate classes per fold, independent calibration, fingerprint, token size <4 KiB, correct transport and held-out action effects. A null token leaves defaults unchanged; pass explicit identity for a control. Never put tokens in agent-visible arguments, prompts or logs.
+Shape example only; these two illustrative cases cannot graduate:
 
-Only the D0 bundle is supported. Do not use tokens issued for another fingerprint. See [caller defaults](adapter-presets.md) and the [evaluation template](eval-and-grader-template.md).
+```json
+{
+  "target": "extract_relevance",
+  "caller_model": "reader-v1",
+  "cases": [
+    {
+      "split": "fit", "group_id": "notice-a", "doc_kind": "extracted_doc", "outcome": true,
+      "text": "{\"url\":\"https://example.org/notice\",\"title\":\"Notice\",\"document_intent\":\"Find the deadline\",\"extracted\":true,\"markdown\":\"Applications close on 30 June.\"}"
+    },
+    {
+      "split": "validation", "group_id": "report-b", "doc_kind": "extracted_doc", "outcome": false,
+      "text": "{\"url\":\"https://example.org/report\",\"title\":\"Report\",\"document_intent\":\"Find the annual total\",\"extracted\":true,\"markdown\":\"Results will be published next month.\"}"
+    }
+  ]
+}
+```
+
+- Assign related tasks to a single nonempty `group_id`. Split by family before labeling. `split` defaults to `fit`; explicitly reserve `validation`. Never repeat a decision input. Groups and document URLs must not cross splits. Keep all intents for each canonical HTTP(S) document in one group, even in discovery. Ordinary anchors share a document; hash routes do not. Check semantic and mirrored-source overlap yourself.
+- Each split needs at least 60 usable cases, 10 groups and five outcomes of each class. For `outcome`, label direct support for the intent, not retrieval success, citation, a passing answer or the system's own prediction. Exclude uncertain judgments and failures. If using caller preference rather than independent verification, report it as preference only.
+- Five grouped discovery folds compare decoded INT8 candidates to identity and the exact caller's loaded preset (identity for unrecognized callers). The fitter tries a zero-intercept directional residual, a within-group contrast on 32 selected dimensions, temperature and document floor. `discovery.path` rows give those four settings in order. Selection uses discovery only. It is not a replay of the offline training campaign.
+- For both discovery and independent validation, require at least **one percentage point** more correct document decisions than each control. No fewer true positives or true negatives, no worse Brier score, and no more than three percentage points of acceptance drift from identity. These are sample checks, not significance tests. A validation failure is a veto, not permission to tune on those cases.
+
+Check errors first, then `structuredContent` (SDK `structured_content`). `schema_version` is `d0-v1`. Inspect `cv_report.status`, split counts, discovery and validation metrics when available. Missing evidence or a failed gate gives `graduated: false` and a null token. A passing token is under 4 KiB and bound to the encoder fingerprint and signing key. The host must protect it and route it only for the intended caller. No default is changed. Confirm answer quality separately using the [evaluation template](eval-and-grader-template.md).
+
+## Single-head compatibility
+
+Omitting `caller_model` keeps the original grouped fitter; do not include validation rows. It checks five-fold Brier delta ≤ −0.003, ECE ≤ 0.08 and group-win Wilson lower bound ≥ 0.52, not gains against a caller preset. Its report may be null for insufficient data. `worth_reading` with `doc_kind: "search_hit"` requires a serialized complete captured `context` and `candidate_id` for a web finalist. That is an offline checkpoint experiment: Atomic search does not generate or use this head. Never reconstruct the inputs from search results. Rollouts, `base_adapter`, `policy_overrides` and stopping labels are not accepted.

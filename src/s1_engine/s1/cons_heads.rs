@@ -1,4 +1,4 @@
-//! D0 uses a single block-isolated pass and shared relevance and worth heads.
+//! Reflex Search uses a single block-isolated pass and shared relevance and worth heads.
 
 use super::*;
 use crate::consolidated::{self, Gate2Context};
@@ -46,7 +46,7 @@ fn mask_mean_z(enc: &StateEncoding, norms: &[f32], mask: &[bool]) -> Vec<f32> {
 /// Raw head outputs for one search, before the Gate-2 JSON is formed.
 pub(crate) struct ConsOutputs {
     pub rank: Vec<(Vec<f32>, f32)>,
-    pub d0_z: Vec<Vec<f32>>,
+    pub span_embeddings: Vec<Vec<f32>>,
 }
 
 impl S1Engine {
@@ -73,24 +73,24 @@ impl S1Engine {
                 .consolidated_forward(&toks.ids, toks.content_mask.clone(), &toks.blocks);
         let t = enc.seq_len;
         let eq_score = self
-            .d0_prompt_vec("score_return_relevance")
+            .ranking_prompt("score_return_relevance")
             .context("score prompt")?;
         let eq_worth = self
-            .d0_prompt_vec("noul_hit_worth_reading")
+            .ranking_prompt("noul_hit_worth_reading")
             .context("worth prompt")?;
         let (h0, h1) = toks.header_span;
         let mut header_mask = vec![false; t];
         header_mask[h0..h1].copy_from_slice(&toks.content_mask[h0..h1]);
         let mut out = ConsOutputs {
             rank: Vec::with_capacity(n),
-            d0_z: Vec::with_capacity(n),
+            span_embeddings: Vec::with_capacity(n),
         };
         for &(a, b) in &toks.spans {
             let mut m = header_mask.clone();
             m[a..b].copy_from_slice(&toks.content_mask[a..b]);
             enc.z = mask_mean_z(&enc, &norms, &m);
             enc.mask = m;
-            out.d0_z.push(enc.z.clone());
+            out.span_embeddings.push(enc.z.clone());
             let enc = &enc;
             let (_, raw) = heads.score.forward_raw(enc, &eq_score, 0, false);
             let w = heads.worth.forward_logit(enc, &eq_worth);
@@ -129,7 +129,7 @@ impl S1Engine {
                     json!({"type":"boolean","probability":*w as f64});
             }
             if questions["state_z"].is_object() {
-                answers["d0_span_z"] = json!({"z":out.d0_z[i]});
+                answers["span_embedding"] = json!({"z":out.span_embeddings[i]});
             }
             res.push(json!({"answers":answers}));
         }

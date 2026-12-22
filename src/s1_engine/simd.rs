@@ -469,7 +469,7 @@ pub fn bf16_mode() -> Bf16 {
 
 // ---------------------------------------------------------------- 8-bit weights
 
-/// D0 requires INT8 packing with one f32 scale per output column. The loader rejects other modes.
+/// Reflex Search requires INT8 packing with one f32 scale per output column. The loader rejects other modes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Weights {
     Bf16,
@@ -1463,6 +1463,7 @@ macro_rules! isa_const {
 /// - `Sme`: as `Rows`, `nrw` = 32 (`sme::NRW`).
 /// - `Pairs`: k in pairs, padded to a multiple of 32; `nrw` = 32 (`bf16dot::NRW`).
 /// - `Quads`: k in groups of four, padded to a multiple of 4; `nrw` = 8 (`bfmmla::NRW`).
+/// - `Kleidi`: twelve columns of expanded INT8 codes in quads after a zero bias row.
 ///
 /// With 8-bit weights (`weights_mode`), panels hold codes in the same layout, and each column has a scale.
 pub(crate) struct Packed {
@@ -1471,7 +1472,7 @@ pub(crate) struct Packed {
     nrw: usize,
     layout: Layout,
     format: Weights,
-    /// bf16 weights, or empty.
+    /// BF16 weights or expanded INT8 codes, otherwise empty.
     data: Vec<u16>,
     /// 8-bit codes, or empty.
     codes: Vec<u8>,
@@ -1482,12 +1483,24 @@ pub(crate) struct Packed {
 /// The widest panel of any layout: bounds the stack buffers that hold a partial panel row.
 const MAX_PANEL: usize = 64;
 
+#[cfg(all(
+    feature = "apple-accelerate",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod accelerate;
+#[cfg(kleidiai_bf16)]
+mod kleidiai;
+
 /// How a `Packed` panel orders its k values, following `bf16_mode` and `sme::available`.
 /// Used by: `Rows` the fp32 broadcast kernels, `Sme` `sme::gemm_packed`, `Pairs` `bf16dot` and `amx`, `Quads` `bfmmla`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
     /// One row of `nrw` columns per k, for the fp32 kernels.
     Rows,
+    /// Single-column panels: contiguous signed codes for the transposed SGEMM operand.
+    #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
+    Accelerate,
     /// `Rows` in 32-column panels, for `sme::gemm_packed`.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     Sme,
@@ -1499,6 +1512,8 @@ enum Layout {
     /// multiple of 4.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     Quads,
+    #[cfg(kleidiai_bf16)]
+    Kleidi,
 }
 
 impl Layout {
@@ -1506,19 +1521,24 @@ impl Layout {
     #[inline(always)]
     fn offset(self, nrw: usize, c: usize, kk: usize) -> usize {
         match self {
-            Layout::Rows | Layout::Sme => kk * nrw + c,
+            Layout::Rows | Layout::Sme | Layout::Accelerate => kk * nrw + c,
             Layout::Pairs => (kk / 2) * 2 * nrw + 2 * c + kk % 2,
             Layout::Quads => kk / 4 * 4 * nrw + c * 4 + kk % 4,
+            #[cfg(kleidiai_bf16)]
+            Layout::Kleidi => 2 * nrw + Layout::Quads.offset(nrw, c, kk),
         }
     }
 
-    /// k as stored in a panel: padded to a multiple of 32 for `Pairs` and of 4 for `Quads`.
-    fn kpad(self, k: usize) -> usize {
-        match self {
-            Layout::Rows | Layout::Sme => k,
+    /// Elements per panel, including padding and any bias prefix.
+    fn panel_len(self, k: usize, nrw: usize) -> usize {
+        let rows = match self {
+            Layout::Rows | Layout::Sme | Layout::Accelerate => k,
             Layout::Pairs => k.next_multiple_of(32),
             Layout::Quads => k.next_multiple_of(4),
-        }
+            #[cfg(kleidiai_bf16)]
+            Layout::Kleidi => k + 2,
+        };
+        rows * nrw
     }
 }
 
@@ -1531,7 +1551,7 @@ fn pack_panels<T: Copy + Default + Send + Sync>(
     layout: Layout,
     at: impl Fn(usize, usize) -> T + Sync,
 ) -> Vec<T> {
-    let plen = layout.kpad(k) * nrw;
+    let plen = layout.panel_len(k, nrw);
     let mut data = vec![T::default(); n.div_ceil(nrw) * plen];
     data.par_chunks_mut(plen).enumerate().for_each(|(p, dst)| {
         for c in 0..nrw.min(n - p * nrw) {
@@ -1564,7 +1584,9 @@ impl Packed {
         })
     }
 
-    fn pack(n: usize, k: usize, format: Weights, at: impl Fn(usize) -> u16 + Sync) -> Self {
+    fn layout_for(format: Weights) -> (Layout, usize) {
+        #[cfg(not(target_arch = "aarch64"))]
+        let _ = format;
         #[cfg(target_arch = "x86_64")]
         let (layout, nrw) = if bf16_mode() != Bf16::Off {
             (Layout::Pairs, bf16dot::NRW)
@@ -1576,13 +1598,31 @@ impl Packed {
             (Layout::Quads, bfmmla::NRW)
         } else if crate::s1_engine::sme::available() {
             (Layout::Sme, crate::s1_engine::sme::NRW)
+        } else if cfg!(all(feature = "apple-accelerate", target_os = "macos"))
+            && format == Weights::Int8
+            && isa() == Isa::Neon
+        {
+            (Layout::Accelerate, 1)
         } else {
             (Layout::Rows, isa_const!(NRW))
         };
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let (layout, nrw) = (Layout::Rows, isa_const!(NRW));
         assert!(nrw <= MAX_PANEL);
+        (layout, nrw)
+    }
+
+    pub(crate) fn from_int8(raw: &[u8], scales: &[f32], k: usize) -> Self {
+        let n = scales.len();
+        assert_eq!(raw.len(), n * k);
+        Self::pack_codes(k, Weights::Int8, scales.to_vec(), |c, kk, _| {
+            raw[c * k + kk]
+        })
+    }
+
+    fn pack(n: usize, k: usize, format: Weights, at: impl Fn(usize) -> u16 + Sync) -> Self {
         if format == Weights::Bf16 {
+            let (layout, nrw) = Self::layout_for(format);
             let data = pack_panels(n, k, nrw, layout, |c, kk| at(c * k + kk));
             return Self {
                 n,
@@ -1609,9 +1649,41 @@ impl Packed {
                 if top > 0.0 { top / qmax } else { 1.0 }
             })
             .collect();
-        let codes = pack_panels(n, k, nrw, layout, |c, kk| {
-            quantize(format, bf16_to_f32(at(c * k + kk)), scales[c])
-        });
+        Self::pack_codes(k, format, scales, |c, kk, scale| {
+            quantize(format, bf16_to_f32(at(c * k + kk)), scale)
+        })
+    }
+
+    fn pack_codes(
+        k: usize,
+        format: Weights,
+        scales: Vec<f32>,
+        code: impl Fn(usize, usize, f32) -> u8 + Sync,
+    ) -> Self {
+        let n = scales.len();
+        let (layout, nrw) = Self::layout_for(format);
+        let at = |c, kk| code(c, kk, scales[c]);
+        #[cfg(kleidiai_bf16)]
+        if layout == Layout::Quads
+            && format == Weights::Int8
+            && k >= 8
+            && k.is_multiple_of(4)
+            && std::env::var("EG2_BF16").unwrap_or_default().is_empty()
+        {
+            let (layout, nrw) = (Layout::Kleidi, kleidiai::NRW);
+            let data = pack_panels(n, k, nrw, layout, |c, kk| int8_to_bf16(at(c, kk)));
+            return Self {
+                n,
+                k,
+                nrw,
+                layout,
+                format,
+                data,
+                codes: vec![],
+                scales,
+            };
+        }
+        let codes = pack_panels(n, k, nrw, layout, at);
         Self {
             n,
             k,
@@ -1642,7 +1714,7 @@ impl Packed {
     ) {
         use std::cell::RefCell;
         thread_local!(static PANEL: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) });
-        let plen = self.layout.kpad(self.k) * self.nrw;
+        let plen = self.layout.panel_len(self.k, self.nrw);
         if self.format == Weights::Bf16 {
             return f(self.data.as_ptr().add(t.p0 * plen), t.np, 0, t.ncols);
         }
@@ -1682,7 +1754,7 @@ impl Packed {
         self.format
     }
 
-    /// The bf16 weights (empty with 8-bit weights).
+    /// The resident BF16 panel data, if any.
     #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
     pub(crate) fn bf16(&self) -> &[u16] {
         &self.data
@@ -1810,6 +1882,14 @@ pub(crate) fn gemm_packed(m: usize, a: &[f32], lda: usize, w: &Packed, c: &mut [
         return;
     }
     assert!(lda >= k && ldc >= n && a.len() >= (m - 1) * lda + k && c.len() >= (m - 1) * ldc + n);
+    #[cfg(all(
+        feature = "apple-accelerate",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    if w.layout == Layout::Accelerate {
+        return accelerate::multiply(m, a, lda, w, c, ldc);
+    }
     #[cfg(target_arch = "aarch64")]
     if w.layout == Layout::Sme {
         return crate::s1_engine::sme::gemm_packed(m, a, lda, w, c, ldc);
@@ -1820,6 +1900,10 @@ pub(crate) fn gemm_packed(m: usize, a: &[f32], lda: usize, w: &Packed, c: &mut [
     }
     #[cfg(target_arch = "aarch64")]
     if w.layout == Layout::Quads {
+        return gemm_quads(m, a, lda, w, c, ldc);
+    }
+    #[cfg(kleidiai_bf16)]
+    if w.layout == Layout::Kleidi {
         return gemm_quads(m, a, lda, w, c, ldc);
     }
     let pmr: usize = isa_const!(PMR);
@@ -1948,6 +2032,10 @@ fn gemm_quads(m: usize, a: &[f32], lda: usize, w: &Packed, c: &mut [f32], ldc: u
                     ap.0.add(t.i0 * kq) as *const u16,
                     cp.0.add(t.i0 * ldc + t.j0),
                 );
+                #[cfg(kleidiai_bf16)]
+                if w.layout == Layout::Kleidi {
+                    return kleidiai::multiply(w, t, ab, cb, ldc);
+                }
                 w.run_panels(t, cb, ldc, |wb, np, j, nc| {
                     bfmmla::gemm_block(t.rows, kq, ab, wb, kq * nrw, np, nc, cb.add(j), ldc)
                 })
@@ -2131,6 +2219,75 @@ mod tests {
             [0x38, 0xb8, 0x38, 0x39, 0x7e, 0x7e]
         );
         assert_eq!(q(2f32.powi(-10)), 0); // halfway to the smallest subnormal, 2^-9
+    }
+
+    #[cfg(all(
+        feature = "apple-accelerate",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    #[test]
+    fn accelerate_preserves_strides_and_signed_codes() {
+        if isa() != Isa::Neon || bf16_mode() != Bf16::Off || crate::s1_engine::sme::available() {
+            return;
+        }
+        let (m, k, n) = (17, 37, 23);
+        let a = rnd(m * (k + 3), 7);
+        let mut b: Vec<_> = rnd(n * k, 4).into_iter().map(f32_to_bf16).collect();
+        b[..k].fill(0);
+        let w = Packed::with_format(&b, n, k, Weights::Int8);
+        assert!(w.layout == Layout::Accelerate);
+        assert_eq!(w.codes.len(), n * k);
+        let mut c = vec![123.0; m * (n + 5)];
+        gemm_packed(m, &a, k + 3, &w, &mut c, n + 5);
+        for (x, row) in a.chunks(k + 3).zip(c.chunks(n + 5)) {
+            for (j, col) in b.chunks(k).enumerate() {
+                let expected = x.iter().zip(col).fold(0.0_f32, |sum, (&v, &b)| {
+                    let code = quantize(Weights::Int8, bf16_to_f32(b), w.scales[j]) as i8;
+                    v.mul_add(f32::from(code), sum)
+                });
+                assert!((row[j] - expected * w.scales[j]).abs() < 1e-5);
+            }
+            assert_eq!(&row[n..], &[123.0; 5]);
+        }
+    }
+
+    #[cfg(kleidiai_bf16)]
+    #[test]
+    fn kleidiai_matches_bfmmla_including_tails_and_strides() {
+        if bf16_mode() != Bf16::Bfmmla || !std::env::var("EG2_BF16").unwrap_or_default().is_empty()
+        {
+            return;
+        }
+        for (m, n, k) in [
+            (1, 1, 8),
+            (7, 11, 32),
+            (9, 13, 64),
+            (65, 513, 512),
+            (17, 512, 2048),
+        ] {
+            let (lda, ldc) = (k + 3, n + 5);
+            let a = rnd(m * lda, 4);
+            let raw: Vec<_> = (0..n * k).map(|i| (i * 71 % 255) as u8).collect();
+            let scales: Vec<_> = (0..n).map(|i| (i % 7 + 1) as f32 / 127.0).collect();
+            let w = Packed::from_int8(&raw, &scales, k);
+            assert_eq!(w.nrw, 12);
+            let reference = Packed {
+                n,
+                k,
+                nrw: bfmmla::NRW,
+                layout: Layout::Quads,
+                format: Weights::Int8,
+                data: vec![],
+                scales,
+                codes: pack_panels(n, k, bfmmla::NRW, Layout::Quads, |c, j| raw[c * k + j]),
+            };
+            let mut expected = vec![123.0; m * ldc];
+            let mut actual = expected.clone();
+            gemm_packed(m, &a, lda, &reference, &mut expected, ldc);
+            gemm_packed(m, &a, lda, &w, &mut actual, ldc);
+            assert_eq!(actual, expected, "{m}x{n}x{k}");
+        }
     }
 
     #[test]

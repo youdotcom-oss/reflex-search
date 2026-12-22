@@ -14,20 +14,7 @@ use std::sync::{OnceLock, RwLock};
 const MAX_GLOBAL_STATE_MEMO: usize = 1024;
 const MAX_GLOBAL_PROMPT_MEMO: usize = 2048;
 
-fn is_zdr_env() -> bool {
-    matches!(
-        std::env::var("REFLEX_ZDR").as_deref(),
-        Ok("1" | "true" | "TRUE")
-    ) || matches!(
-        std::env::var("YDC_ZDR").as_deref(),
-        Ok("1" | "true" | "TRUE")
-    )
-}
-
 fn memoize_enabled() -> bool {
-    if is_zdr_env() {
-        return false;
-    }
     std::env::var("S1_MEMOIZE_STATES").as_deref() == Ok("1")
 }
 
@@ -529,8 +516,7 @@ fn unwrap_state(raw_state: &Value) -> (String, String) {
     )
 }
 
-#[path = "s1/cons_heads.rs"]
-pub mod cons_heads;
+mod cons_heads;
 
 pub struct S1Engine {
     cons: cons_heads::ConsHeads,
@@ -552,7 +538,7 @@ impl S1Engine {
         crate::weights::verify_artifact_dir(artifact_dir)?;
         ensure!(
             super::simd::weights_mode() == super::simd::Weights::Int8,
-            "D0 requires INT8"
+            "Reflex Search requires INT8"
         );
         let heads_dir = artifact_dir;
         let heads_json_path = heads_dir.join("heads.json");
@@ -606,7 +592,7 @@ impl S1Engine {
             .unwrap_or_default();
         let cal = heads_meta["calibration"].clone();
         let cal_json_path = heads_dir.join("calibration.json");
-        let artifact_cal: Value = serde_json::from_slice(&std::fs::read(cal_json_path)?)?;
+        let artifact_cal = serde_json::from_slice(&std::fs::read(cal_json_path)?)?;
         let cons = cons_heads::ConsHeads::load(artifact_dir, d)?;
         let eng = Self {
             cons,
@@ -650,15 +636,6 @@ impl S1Engine {
             .into_iter()
             .map(|st| st.z)
             .collect()
-    }
-
-    pub fn encode_states_full(&self, pairs: &[(String, String)]) -> Vec<StateEncoding> {
-        self.model.encode_states_batch(pairs)
-    }
-
-    pub fn embed_prompts_batch(&self, prompts: &[String]) -> Vec<Vec<f32>> {
-        self.warm_prompts(prompts);
-        prompts.iter().map(|p| self.get_prompt_vec(p)).collect()
     }
 
     fn warm_prompts(&self, prompts: &[String]) {
@@ -1023,7 +1000,7 @@ impl S1Engine {
             let model_name = obj
                 .get("model")
                 .and_then(|v| v.as_str())
-                .unwrap_or("reflex-search-0.5.0")
+                .unwrap_or(crate::weights::REFLEX_MODEL_ID)
                 .to_string();
             let pair = unwrap_state(obj.get("state").unwrap_or(&Value::Null));
             if !unique_pairs.contains(&pair) {
@@ -1097,23 +1074,23 @@ impl S1Engine {
         Ok(out_items)
     }
 
-    pub(crate) fn d0_tokenize_with_ends(
+    pub(crate) fn tokenize_with_ends(
         &self,
         prefix_chars: usize,
         text: &str,
     ) -> (Vec<u32>, Vec<bool>, Vec<usize>) {
-        self.model.d0_tokenize_with_ends(prefix_chars, text)
+        self.model.tokenize_with_ends(prefix_chars, text)
     }
 
-    pub(crate) fn d0_encode_piece(&self, text: &str) -> Vec<u32> {
-        self.model.d0_encode_piece(text)
+    pub(crate) fn encode_piece(&self, text: &str) -> Vec<u32> {
+        self.model.encode_piece(text)
     }
 
-    pub(crate) fn d0_bos_eos(&self) -> (u32, u32) {
-        self.model.d0_bos_eos()
+    pub(crate) fn bos_eos(&self) -> (u32, u32) {
+        self.model.bos_eos()
     }
 
-    pub(crate) fn d0_prompt_vec(&self, qid: &str) -> Option<Vec<f32>> {
+    pub(crate) fn ranking_prompt(&self, qid: &str) -> Option<Vec<f32>> {
         self.query_texts.get(qid).map(|t| self.get_prompt_vec(t))
     }
 

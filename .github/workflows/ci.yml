@@ -29,4 +29,10 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
-        run: cargo test --workspace --release
+        run: cargo test --workspace --release --features test-hooks
+      - name: Check tests from packaged source
+        run: |
+          cargo package --locked -p youdotcom-reflex-search
+          cd target/package/youdotcom-reflex-search-*/
+          cargo check --locked --tests
+          cargo check --locked --tests --features test-hooks

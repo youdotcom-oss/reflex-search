@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "youdotcom-reflex-search"
-version = "0.7.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Drop-in Rust SDK and C-ABI black-box runtime for You.com Reflex Search, Extract, and Stateless System-1 Adapter Calibration"
@@ -20,11 +20,22 @@ name = "reflex_search"
 crate-type = ["rlib", "cdylib"]
 path = "src/lib.rs"
 
+[[test]]
+name = "s1_admission_spec"
+required-features = ["runtime", "test-hooks"]
+
 [features]
 default = ["runtime"]
 runtime = ["dep:reqwest", "dep:tokio"]
 # Test-only admission hooks (s1_available_permits / test_drain_s1_permits). Not for production use.
 test-hooks = []
+# Opt-in Apple Silicon SGEMM; expands one INT8 matrix at a time in thread-local scratch.
+apple-accelerate = []
+# Opt-in Linux ARM64 BF16 kernel with resident expanded INT8 codes.
+kleidiai = ["dep:cc"]
+
+[build-dependencies]
+cc = { version = "1", optional = true }
 
 [dependencies]
 anyhow = "1.0"
@@ -46,6 +57,10 @@ url = "2.5"
 tokio = { version = "1.43", features = ["full"] }
 # Enable test-only admission hooks for integration tests (not shipped in normal builds).
 youdotcom-reflex-search = { path = ".", features = ["test-hooks"] }
+
+# SHA-256 ARMv8 runtime dispatch for file verification; HMAC still requires digest 0.10.
+[target.'cfg(target_arch = "aarch64")'.dependencies]
+artifact-sha2 = { package = "sha2", version = "0.11.3" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

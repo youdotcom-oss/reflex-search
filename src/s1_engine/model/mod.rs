@@ -84,8 +84,7 @@ fn record_prompt_pass(tokens: usize) {
 
 pub const MAX_TOKENS: usize = 1024;
 
-#[path = "model/d0_forward.rs"]
-pub(crate) mod d0_forward;
+pub(crate) mod attention;
 
 #[derive(Clone, Debug)]
 pub struct LayerSpec {
@@ -301,7 +300,7 @@ pub struct Model {
     out_proj_lora: Option<LoraAdapter>,
     tokenizer: Tokenizer,
     sched: Scheduler,
-    lora2: d0_forward::SecondLora,
+    lora2: attention::SecondLora,
 }
 
 pub fn max_in_flight() -> usize {
@@ -418,7 +417,7 @@ impl Model {
             d,
         )?;
         drop(t);
-        let lora2 = d0_forward::SecondLora::load(model_dir, &cfg)?;
+        let lora2 = attention::SecondLora::load(model_dir, &cfg)?;
 
         Ok(Self {
             lora2,
@@ -436,10 +435,6 @@ impl Model {
             tokenizer,
             sched: Scheduler::new(),
         })
-    }
-
-    pub fn tokenize(&self, text: &str) -> Vec<u32> {
-        self.tokenizer.encode(text)
     }
 
     /// Encodes a prompt string with LoRA disabled (`0.0` drift against stock `EmbeddingGemma 2`).
@@ -481,12 +476,15 @@ impl Model {
             }];
         }
 
-        run_bounded(
-            prepared.len(),
-            max_in_flight(),
-            |i| prepared[i].0.len(),
-            |i| self.forward_tokens_in_pool(&prepared[i].0, prepared[i].1.clone(), true),
-        )
+        let run = || {
+            run_bounded(
+                prepared.len(),
+                max_in_flight(),
+                |i| prepared[i].0.len(),
+                |i| self.forward_tokens_in_pool(&prepared[i].0, prepared[i].1.clone(), true),
+            )
+        };
+        within_cpu_budget(run)
     }
 
     pub fn forward(&self, ids: &[u32]) -> Output {
@@ -797,8 +795,68 @@ fn run_bounded<T: Send>(
         .collect()
 }
 
+#[test]
+fn automatic_pool_respects_container_budget() {
+    // Exercise the actual pool from a fresh process with a deliberately oversized host pool.
+    if std::env::var_os("REFLEX_TEST_OVERSIZED_POOL").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("automatic_pool_respects_container_budget")
+            .env("REFLEX_TEST_OVERSIZED_POOL", "1")
+            .env_remove("RAYON_NUM_THREADS")
+            .env_remove("EG2_POOLS")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let budget = std::thread::available_parallelism().unwrap().get();
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(budget + 2)
+        .build_global()
+        .unwrap();
+    let threads =
+        pool_for(4096).map_or_else(rayon::current_num_threads, |p| p.current_num_threads());
+    assert_eq!(threads, budget);
+}
+
 fn use_current_pool() -> bool {
-    rayon::current_thread_index().is_some() || std::env::var_os("RAYON_NUM_THREADS").is_some()
+    rayon::current_thread_index().is_some()
+        || std::env::var("RAYON_NUM_THREADS")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .is_some_and(|n| n > 0)
+}
+
+// Rayon normally uses available_parallelism (including Linux cgroup quota and affinity).
+// A host can initialize a larger global pool before loading Reflex. Do not replace that
+// pool or change process-wide environment variables; cap only our own forward passes.
+fn budget_pool() -> Option<&'static rayon::ThreadPool> {
+    static LIMIT: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    if use_current_pool() {
+        return None;
+    }
+    LIMIT
+        .get_or_init(|| {
+            let budget = std::thread::available_parallelism().ok()?.get();
+            (budget < rayon::current_num_threads()).then(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(budget)
+                    .build()
+                    .expect("Reflex CPU budget pool")
+            })
+        })
+        .as_ref()
+}
+
+pub(crate) fn within_cpu_budget<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+    match budget_pool() {
+        Some(pool) => pool.install(run),
+        None => run(),
+    }
 }
 
 fn pool_for(tokens: usize) -> Option<&'static rayon::ThreadPool> {
@@ -820,16 +878,23 @@ fn pool_for(tokens: usize) -> Option<&'static rayon::ThreadPool> {
     if use_current_pool() {
         return None;
     }
-    let all = rayon::current_num_threads();
-    let i = sizes
+    let budget = budget_pool();
+    let all = budget.map_or_else(
+        rayon::current_num_threads,
+        rayon::ThreadPool::current_num_threads,
+    );
+    let Some(i) = sizes
         .iter()
-        .position(|&(max_tokens, threads)| tokens <= max_tokens && threads < all)?;
+        .position(|&(max_tokens, threads)| tokens <= max_tokens && threads > 0 && threads < all)
+    else {
+        return budget;
+    };
     let pools = POOLS.get_or_init(|| {
         sizes
             .iter()
             .map(|&(_, n)| {
                 rayon::ThreadPoolBuilder::new()
-                    .num_threads(n.min(all))
+                    .num_threads(n.clamp(1, all))
                     .build()
                     .expect("thread pool")
             })
@@ -918,7 +983,7 @@ pub(crate) fn attention(
 
 /// [`attention`] computing only query rows `>= q_from` (earlier rows of the output are left zero,
 /// except those sharing a 32-row block with `q_from`). `q_from == 0` is the shipped computation.
-/// Used by D0 block attention, where a block needs only its own rows.
+/// Used by Reflex Search block attention, where a block needs only its own rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn attention_from(
     q: &[f32],

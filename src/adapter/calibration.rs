@@ -3,7 +3,7 @@ use crate::{
     consolidated::Gate2Context,
     pipeline::ToolWireResponse,
     s1_engine::S1Engine,
-    schemas::{CalibrateDocKind, CalibrateInput, CalibrateTarget},
+    schemas::{CalibrateDocKind, CalibrateInput, CalibrateTarget, CalibrationSplit},
 };
 use serde_json::Value;
 use std::collections::HashSet;
@@ -69,19 +69,41 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
         fp.starts_with("d0:") && (1..=300).contains(&input.cases.len()),
         "consolidated calibration requires direct grouped cases only"
     );
+    let caller = input.caller_model.as_deref();
+    if let Some(id) = caller {
+        ensure!(
+            input.target == CalibrateTarget::ExtractRelevance,
+            "caller_model requires extract_relevance"
+        );
+        ensure!(
+            !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_whitespace),
+            "invalid caller_model"
+        );
+    }
     let mut cases = Vec::new();
-    let mut groups = HashSet::new();
+    let mut rules = Vec::new();
+    let mut validation = Vec::new();
+    let mut groups = HashMap::new();
+    let mut documents = HashMap::new();
     let mut seen = HashSet::new();
     let mut owners = HashMap::new();
     let mut cache = HashMap::new();
     for row in &input.cases {
         let group = row.group_id.trim();
         ensure!(!group.is_empty(), "consolidated group required");
-        groups.insert(group);
+        ensure!(
+            caller.is_some() || row.split == CalibrationSplit::Fit,
+            "validation requires caller_model"
+        );
+        ensure!(
+            *groups.entry(group).or_insert(row.split) == row.split,
+            "group crosses splits"
+        );
         ensure!(
             row.text.len() <= 131072 && row.weight.is_none_or(|w| (0.1..=5.).contains(&w)),
             "case bounds"
         );
+        let mut rule = None;
         let (z, p_base) = match (input.target, row.doc_kind) {
             (CalibrateTarget::WorthReading, CalibrateDocKind::SearchHit) => {
                 let Hit {
@@ -115,7 +137,7 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
                 }
                 let out = &cache[&key];
                 ensure!(out.rank.len() == n, "missing raw worth");
-                (out.d0_z[idx].clone(), out.rank[idx].1 as f64)
+                (out.span_embeddings[idx].clone(), out.rank[idx].1 as f64)
             }
             (CalibrateTarget::ExtractRelevance, CalibrateDocKind::ExtractedDoc) => {
                 let d: crate::judge::DocToScore = serde_json::from_str(&row.text)?;
@@ -123,13 +145,31 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
                     d.extracted
                         && !d.markdown.trim().is_empty()
                         && !d.document_intent.trim().is_empty(),
-                    "expected displayed H document"
+                    "expected successful extraction with displayed Markdown and intent"
                 );
                 let text = crate::judge::extraction_text(&d);
                 ensure!(
                     seen.insert((text.clone(), String::new())),
                     "duplicate extraction"
                 );
+                if caller.is_some() {
+                    let url = url::Url::parse(d.url.trim()).context("invalid document URL")?;
+                    ensure!(
+                        matches!(url.scheme(), "https" | "http")
+                            && url.has_host()
+                            && url.username().is_empty()
+                            && url.password().is_none(),
+                        "invalid document URL"
+                    );
+                    let key = crate::search::dedupe_url_key(url.as_str());
+                    let owner = documents.entry(key).or_insert((row.split, group));
+                    ensure!(owner.0 == row.split, "document crosses splits");
+                    ensure!(
+                        owner.1 == group,
+                        "document crosses groups; keep all intents in one group"
+                    );
+                    rule = Some(crate::judge::ExtractionRule::for_doc(&d));
+                }
                 crate::judge::extraction_features(e, &text)
                     .context("missing extraction features")?
             }
@@ -139,30 +179,53 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
             z.len() == 768 && z.iter().all(|x| x.is_finite()) && p_base.is_finite(),
             "bad activation"
         );
-        cases.push(EncodedCalibrationCase {
+        let case = EncodedCalibrationCase {
             z,
             p_base,
             outcome: row.outcome,
             weight: row.weight.unwrap_or(1.),
             group_id: Some(group.into()),
-        });
+        };
+        match row.split {
+            CalibrationSplit::Fit => {
+                cases.push(case);
+                rules.extend(rule);
+            }
+            CalibrationSplit::Validation => {
+                validation.push((case, rule.context("expected extraction rule")?))
+            }
+        }
     }
     let (pos, neg): (Vec<_>, Vec<_>) = (0..cases.len()).partition(|&i| cases[i].outcome);
     let mut token = None;
     let mut report = Value::Null;
     let kid = resolve_adapter_active_kid();
     let target = input.target.as_str();
-    if cases.len() >= 60 && groups.len() >= 10 && pos.len() >= 5 && neg.len() >= 5 {
+    let candidate = if let Some(id) = caller {
+        let (cv, winner) = super::climb::select(
+            id,
+            e.artifact_calibration(),
+            e.extract_meets_intent_floor().unwrap_or(0.42),
+            &kid,
+            &cases,
+            &rules,
+            &validation,
+        )?;
+        report = cv;
+        winner
+    } else if cases.len() >= 60 && groups.len() >= 10 && pos.len() >= 5 && neg.len() >= 5 {
         let (cv, passed) = cross_validate(&cases, &pos, &neg, target, fp, &kid)?;
         report = cv;
-        if passed {
-            let wire = fit(&cases.iter().collect::<Vec<_>>(), target, fp, &kid);
-            let t = sign_reflex_adapter_token(&wire, &resolve_adapter_hmac_secret())?;
-            ensure!(t.len() < 4096, "token size");
-            token = Some(t);
-        }
+        passed.then(|| fit(&cases.iter().collect::<Vec<_>>(), target, fp, &kid))
+    } else {
+        None
+    };
+    if let Some(wire) = candidate {
+        let t = sign_reflex_adapter_token(&wire, &resolve_adapter_hmac_secret())?;
+        ensure!(t.len() < 4096, "token size");
+        token = Some(t);
     }
-    let out = json!({"graduated":token.is_some(),"adapter_token":token,"byte_length":token.as_ref().map(String::len),"encoder_fingerprint":fp,"kid":kid,"cv_report":report,"cases":cases.len(),"groups":groups.len(),"target":target,"schema_version":"d0-v1"});
+    let out = json!({"graduated":token.is_some(),"adapter_token":token,"byte_length":token.as_ref().map(String::len),"encoder_fingerprint":fp,"kid":kid,"cv_report":report,"cases":input.cases.len(),"groups":groups.len(),"target":target,"schema_version":"d0-v1"});
     let meta = json!({"you/reflex":{"schema_version":"d0-v1","s1_latency_ms":start.elapsed().as_millis()}});
     Ok(ToolWireResponse {
         is_error: false,

@@ -4,7 +4,8 @@ use reflex_mcp_stdio::adapter::{
     encode_int8_vec, sign_reflex_adapter_token, verify_reflex_adapter_token,
 };
 use reflex_mcp_stdio::s1_engine::S1Engine;
-use reflex_mcp_stdio::server::{ReflexConfig, ReflexMcpServer};
+use reflex_mcp_stdio::server::ReflexMcpServer;
+use reflex_search::runtime::{ReflexRuntime, RuntimeConfig};
 use rmcp::{
     ServiceExt,
     model::{
@@ -16,7 +17,17 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-fn cached_d0_artifact_dir() -> Option<PathBuf> {
+fn test_server(engine: Option<Arc<S1Engine>>) -> ReflexMcpServer {
+    let config = RuntimeConfig {
+        default_api_key: Some("test-key".into()),
+        ..Default::default()
+    };
+    ReflexMcpServer {
+        runtime: ReflexRuntime::with_engine(config, engine).unwrap(),
+    }
+}
+
+fn cached_model_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
@@ -66,13 +77,7 @@ fn collect_missing_descriptions(node: &Value, path: &str, out: &mut Vec<String>)
 
 #[tokio::test]
 async fn enforces_header_only_adapter_transport_complete_descriptions_and_sep2640_skills() {
-    let srv = ReflexMcpServer::new(
-        ReflexConfig {
-            ydc_api_key: "test-key".to_string(),
-            ..Default::default()
-        },
-        None,
-    );
+    let srv = test_server(None);
 
     let (c_io, s_io) = tokio::io::duplex(256 * 1024);
     tokio::spawn(async move {
@@ -134,8 +139,44 @@ async fn enforces_header_only_adapter_transport_complete_descriptions_and_sep264
 
     // 3. SEP-2640 `skills/list`, `skills/get`, `resources/read`, and `resources/directory/read`
     let skills = client.list_all_skills().await.expect("skills/list");
-    assert_eq!(skills.len(), 1);
-    let sk = &skills[0];
+    assert_eq!(skills.len(), 2);
+    let web_uri = "skill://you-web/SKILL.md";
+    let web = skills.iter().find(|s| s.uri == web_uri).unwrap();
+    assert_eq!(web.frontmatter.name, "you-web");
+    assert!(!web.frontmatter.description.is_empty());
+    web.validate().expect("valid you-web skill");
+    let fetched = client
+        .get_skill(GetSkillRequestParams::new(web_uri))
+        .await
+        .unwrap();
+    assert_eq!(fetched.skill, *web);
+    let entries = client
+        .read_resource_directory(ReadResourceDirectoryRequestParams::new("skill://you-web"))
+        .await
+        .unwrap();
+    assert_eq!(entries.resources.len(), 1);
+    assert_eq!(entries.resources[0].uri, web_uri);
+    assert!(
+        client
+            .list_all_resources()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.uri == web_uri)
+    );
+    let file = client
+        .read_resource(ReadResourceRequestParams::new(web_uri))
+        .await
+        .unwrap();
+    let ResourceContents::TextResourceContents { text, .. } = &file.contents[0] else {
+        panic!("expected Markdown");
+    };
+    assert!(text.starts_with("---\nname: you-web\n"));
+    assert!(text.contains("you-search") && text.contains("you-extract"));
+    let sk = skills
+        .iter()
+        .find(|s| s.frontmatter.name == "you-calibrate")
+        .unwrap();
     assert_eq!(sk.uri, "skill://you-calibrate/SKILL.md");
     assert_eq!(sk.frontmatter.name, "you-calibrate");
     assert!(sk.validate().is_ok());
@@ -303,17 +344,11 @@ fn packs_all_three_int8_heads_under_4kb_and_preserves_probability_accuracy() {
 
 #[tokio::test]
 async fn rejects_rollout_traces_with_base_adapter() {
-    let Some(art_dir) = cached_d0_artifact_dir() else {
+    let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
-    let srv = ReflexMcpServer::new(
-        ReflexConfig {
-            ydc_api_key: "test-key".to_string(),
-            ..Default::default()
-        },
-        Some(engine),
-    );
+    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v1.0.0"));
+    let srv = test_server(Some(engine));
 
     let (c_io, s_io) = tokio::io::duplex(512 * 1024);
     tokio::spawn(async move {
@@ -337,8 +372,7 @@ async fn rejects_rollout_traces_with_base_adapter() {
                     "tool": "you-search",
                     "arguments": {
                         "intent": "Find FY2025 GAAP Data Center segment operating income",
-                        "round": 1,
-                        "sub_queries": [{ "query": "FY2025 10-K Data Center operating income" }]
+                        "query": "FY2025 10-K Data Center operating income"
                     },
                     "result": {
                         "evidence": [
@@ -350,8 +384,7 @@ async fn rejects_rollout_traces_with_base_adapter() {
                 {
                     "tool": "you-extract",
                     "arguments": {
-                        "document_intent": "Extract FY2025 Data Center operating income",
-                        "round": 2
+                        "requests": [{"url":format!("https://www.sec.gov/Archives/edgar/data/1045810/10k-{i}.htm"),"document_intent":"Extract FY2025 Data Center operating income"}]
                     },
                     "result": {
                         "results": [

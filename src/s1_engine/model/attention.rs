@@ -1,4 +1,4 @@
-//! D0 consolidated pass: second LoRA and block-isolated attention with reset positions.
+//! Reflex Search consolidated pass: second LoRA and block-isolated attention with reset positions.
 use super::*;
 
 /// Block attention for one consolidated state.
@@ -55,7 +55,7 @@ pub(crate) struct SecondLora {
 
 impl SecondLora {
     /// Loads `lora2.safetensors` (keys `lora2.language_model...lora_{a,b}.weight`) and
-    /// the required second adapter in the verified D0 bundle.
+    /// the required second adapter in the verified Reflex Search bundle.
     pub(crate) fn load(dir: &Path, cfg: &Config) -> Result<Self> {
         let meta: Value = serde_json::from_slice(
             &std::fs::read(dir.join("lora2.json")).context("read lora2.json")?,
@@ -173,17 +173,17 @@ fn block_attention(
 
 impl Model {
     /// Token ids of a text piece on its own (no `<bos>`/`<eos>`).
-    pub(crate) fn d0_encode_piece(&self, text: &str) -> Vec<u32> {
+    pub(crate) fn encode_piece(&self, text: &str) -> Vec<u32> {
         self.tokenizer.encode_piece(text)
     }
 
-    pub(crate) fn d0_bos_eos(&self) -> (u32, u32) {
+    pub(crate) fn bos_eos(&self) -> (u32, u32) {
         self.tokenizer.bos_eos()
     }
 
     /// `<bos> ... <eos>` ids of `text` with no limit, the content mask for a prefix of
     /// `prefix_chars` characters, and each token's end offset in characters.
-    pub(crate) fn d0_tokenize_with_ends(
+    pub(crate) fn tokenize_with_ends(
         &self,
         prefix_chars: usize,
         text: &str,
@@ -202,14 +202,14 @@ impl Model {
         assert_eq!(mask.len(), ids.len());
         block.check(ids.len());
         record_state_pass(ids.len());
-        let run = || self.d0_forward_in_pool(ids, mask.clone(), block);
+        let run = || self.forward_blocks_in_pool(ids, mask.clone(), block);
         match pool_for(ids.len()) {
             Some(pool) => pool.install(run),
             None => run(),
         }
     }
 
-    fn d0_forward_in_pool(
+    fn forward_blocks_in_pool(
         &self,
         ids: &[u32],
         mask: Vec<bool>,
@@ -232,7 +232,7 @@ impl Model {
                 x.iter_mut().for_each(|v| *v *= s);
                 rmsnorm(x, Some(&self.ple_proj_norm), cfg.eps);
             });
-            self.d0_layer_forward(i, layer, &mut h, &ple, rope, window, t, block);
+            self.forward_block_layer(i, layer, &mut h, &ple, rope, window, t, block);
         }
         rmsnorm_rows(&mut h, d, Some(&self.final_norm), cfg.eps);
 
@@ -276,7 +276,7 @@ impl Model {
 
     /// Copy of the shipped `layer_forward` with the LoRA choice and block attention added.
     #[allow(clippy::too_many_arguments)]
-    fn d0_layer_forward(
+    fn forward_block_layer(
         &self,
         li: usize,
         l: &Layer,

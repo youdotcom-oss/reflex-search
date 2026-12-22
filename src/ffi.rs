@@ -27,7 +27,7 @@ use crate::runtime::{
 };
 use crate::s1_engine::S1Engine;
 use crate::schemas::PerceivedDifficulty;
-use crate::skills::{read_skill_file, you_calibrate_skill_files};
+use crate::skills::{read_skill_file, skill_files};
 use crate::tool_specs::{ToolProjection, project_tool_contracts};
 use crate::weights::plan_artifact_downloads;
 use anyhow::{Context, Result, bail};
@@ -45,7 +45,7 @@ fn set_last_error(msg: String) {
     }
 }
 
-/// Shared runtime handle holding an optional in-process `S1Engine`, ZDR-safe `PublicPageLru`,
+/// Shared runtime handle holding an optional in-process `S1Engine`, `PublicPageLru`,
 /// and (when feature `runtime` is enabled) a pooled [`ReflexRuntime`].
 pub struct ReflexSearchHandle {
     pub engine: Option<Arc<S1Engine>>,
@@ -54,6 +54,16 @@ pub struct ReflexSearchHandle {
     pub runtime: ReflexRuntime,
     #[cfg(feature = "runtime")]
     tokio_rt: Option<tokio::runtime::Runtime>,
+}
+
+#[cfg(feature = "runtime")]
+impl ReflexSearchHandle {
+    fn compute_permit(&self) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+        let rt = self.tokio_rt.as_ref().context("runtime unavailable")?;
+        let mut wait = std::time::Duration::ZERO;
+        block_on_rt(rt, self.runtime.acquire_s1_compute_permit(&mut wait))
+            .map_err(anyhow::Error::msg)
+    }
 }
 
 #[cfg(feature = "runtime")]
@@ -130,7 +140,6 @@ fn default_bm25_budget() -> usize {
 
 fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) -> Result<Value> {
     match op {
-        "harness" => crate::harness::dispatch(serde_json::from_slice(req_bytes)?),
         "tool_contracts" => {
             let req: ToolContractsReq =
                 serde_json::from_slice(req_bytes).context("invalid tool_contracts request JSON")?;
@@ -268,6 +277,24 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
             let h = handle.context("extract_reduce requires a non-null ReflexSearchHandle")?;
             let req: ExtractReduceReq =
                 serde_json::from_slice(req_bytes).context("invalid extract_reduce request JSON")?;
+            #[cfg(feature = "runtime")]
+            let _permit = match h.compute_permit() {
+                Ok(p) => p,
+                Err(e) => {
+                    let mut error = crate::pipeline::ToolWireResponse::error(format!("Error: {e}"));
+                    let billed = crate::usage::merge_billed_usage(
+                        &req.responses
+                            .iter()
+                            .map(|r| r.billed.clone())
+                            .collect::<Vec<_>>(),
+                    );
+                    error.meta = Some(serde_json::Map::from_iter([(
+                        "you/usage".into(),
+                        crate::usage::build_you_usage_meta("extract", 0, None, None, None, billed),
+                    )]));
+                    return Ok(serde_json::to_value(error)?);
+                }
+            };
             Ok(serde_json::to_value(extract_reduce_shared(
                 h.engine.as_deref(),
                 &h.page_cache,
@@ -278,6 +305,13 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
         "calibrate" => {
             let args: Value =
                 serde_json::from_slice(req_bytes).context("invalid calibrate request JSON")?;
+            #[cfg(feature = "runtime")]
+            if let Some(h) = handle {
+                let rt = h.tokio_rt.as_ref().context("runtime unavailable")?;
+                return Ok(serde_json::to_value(
+                    block_on_rt(rt, h.runtime.calibrate(args)).into_wire(),
+                )?);
+            }
             let eng = handle.and_then(|h| h.engine.as_deref());
             Ok(serde_json::to_value(calibrate(eng, args))?)
         }
@@ -302,6 +336,8 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
             let eng = handle
                 .and_then(|h| h.engine.as_deref())
                 .context("S1Engine not loaded in ReflexSearchHandle")?;
+            #[cfg(feature = "runtime")]
+            let _permit = handle.context("missing handle")?.compute_permit()?;
             let out_bytes = eng.handle_systemone_batch(req_bytes)?;
             Ok(serde_json::from_slice(&out_bytes)?)
         }
@@ -367,7 +403,7 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
                     read_skill_file(uri).with_context(|| format!("unknown skill URI '{uri}'"))?;
                 Ok(json!({ "uri": uri, "content": text }))
             } else {
-                Ok(serde_json::to_value(you_calibrate_skill_files())?)
+                Ok(serde_json::to_value(skill_files().collect::<Vec<_>>())?)
             }
         }
         "plan_weights" => {
@@ -398,7 +434,7 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
 }
 
 /// Loads `ReflexSearchHandle` from a `youdotcom/reflex-search` checkpoint directory
-/// (`path_len == 0` creates a deterministic RRF-only handle without `S1Engine`).
+/// (`path_len == 0` creates a handle without `S1Engine`).
 ///
 /// # Safety
 /// When `path_len > 0`, `path_ptr` must be valid for `path_len` UTF-8 bytes.
@@ -465,7 +501,7 @@ pub unsafe extern "C" fn reflex_search_load(
 /// # Safety
 /// `op_ptr` (`op_len` bytes), `req_ptr` (`req_len` bytes), and `out_len` must be valid non-null pointers.
 /// `handle` may be null only for stateless ops (`ensure_weights`, `tool_contracts`, `bm25_window`,
-/// `list_adapters`, `read_skill`, `plan_weights`, `last_error`, or RRF-only `search_plan`/`search_reduce`).
+/// `list_adapters`, `read_skill`, `plan_weights`, `last_error`, `search_plan` or `search_reduce`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn reflex_search_call(
     handle: *mut ReflexSearchHandle,
