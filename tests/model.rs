@@ -58,6 +58,8 @@ fn model_rejects_undocumented_fields_even_if_empty() {
         .structured_content
         .unwrap();
     assert_eq!(out["schema_version"], "d0-v1");
+    assert!(out.get("kid").is_none());
+    serde_json::from_value::<reflex_search::schemas::CalibrateOutput>(out.clone()).unwrap();
     assert!(out["adapter_token"].is_null());
     assert_eq!(out["graduated"], false);
     args["caller_model"] = json!("glm-5.4");
@@ -128,15 +130,7 @@ fn model_routes_checkpoint_and_sdk_adapters_without_neural_search() {
         .collect();
     assert_eq!(active.len(), 16);
     for model in active {
-        let r = resolve_inbound_reflex_adapter_with_artifact(
-            Some(cal),
-            Some(model),
-            None,
-            None,
-            None,
-            "test",
-            "k1",
-        );
+        let r = resolve_adapter(Some(cal), Some(model), None, None, None);
         let a = r.adapter.unwrap();
         assert_eq!(&a.preset_slug, model);
         assert!(!a.is_identity());

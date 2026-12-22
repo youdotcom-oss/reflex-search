@@ -123,7 +123,7 @@ pub struct RuntimeConfig {
     pub client_info: String,
     /// Per-request HTTP timeout in milliseconds (default `65_000`).
     pub timeout_ms: u64,
-    /// Optional default signed `rxa1.*` adapter token (`REFLEX_ADAPTER`).
+    /// Optional host-configured adapter token (`REFLEX_ADAPTER`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_adapter_token: Option<String>,
     /// Optional default model/preset slug (`REFLEX_ADAPTER_PRESET`).
@@ -242,7 +242,7 @@ pub struct ExecuteContext {
     /// Active System-2 model slug (e.g. `"glm-5.4"`, `"qwen3.8-flash"`, or `"youdotcom/qwen3.8-flash"`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller_model: Option<String>,
-    /// Signed `rxa1.*` adapter token (`X-YDC-Adapter`).
+    /// Custom adapter from `you-calibrate` (`X-YDC-Adapter`). Not an authentication credential.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_token: Option<String>,
     /// Explicit preset/model slug (`X-YDC-Adapter-Preset`).
@@ -765,13 +765,11 @@ impl ReflexRuntime {
             .is_some_and(|key| !key.trim().is_empty())
     }
 
-    /// Reads a catalog or signed caller preset using this runtime's loaded calibration.
+    /// Reads the built-in catalog or a caller preset using this runtime's loaded calibration.
     pub fn read_adapter_resource(&self, uri: &str) -> Option<(String, &'static str, String)> {
         crate::adapter::read_reflex_adapter_resource_with_artifact(
             self.artifact_cal.as_deref(),
             uri,
-            &crate::adapter::resolve_adapter_hmac_secret(),
-            &crate::adapter::resolve_adapter_active_kid(),
         )
     }
 

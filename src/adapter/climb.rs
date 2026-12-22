@@ -181,7 +181,6 @@ pub(super) fn select(
     id: &str,
     cal: &Value,
     floor: f64,
-    kid: &str,
     fit: &[Case],
     rules: &[ExtractionRule],
     validation: &[(Case, ExtractionRule)],
@@ -211,8 +210,7 @@ pub(super) fn select(
         }
         directions.push(Directions::fit(&train));
     }
-    let mut template =
-        make_identity_wire("calibrated-extraction", CURRENT_ENCODER_FINGERPRINT, kid);
+    let mut template = make_identity_wire("custom", CURRENT_ENCODER_FINGERPRINT);
     let policy = base.map(|a| &a.policy);
     template.policy = Some(AdapterPolicyWire {
         bare_root_min_score: policy.and_then(|p| p.bare_root_min_score),

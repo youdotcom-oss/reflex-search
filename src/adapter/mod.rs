@@ -1,22 +1,14 @@
-//! Stateless ~3-5 KB HMAC-SHA256 `rxa1` adapter codec, OOD-guarded `st.z` shifter,
-//! built-in per-model MCP Resources, and 5-fold CV + 95% Wilson calibrator (1:1 parity with TypeScript).
+//! Built-in presets and user-held custom scoring corrections.
 
 pub(crate) mod calibration;
 mod climb;
-use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::sync::{Mutex, OnceLock};
-
+mod portable;
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL};
-use flate2::Compression;
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
-use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::Sha256;
+use std::collections::HashMap;
 
 pub const CURRENT_ENCODER_FINGERPRINT: &str =
     "d0:ff11bc62d92dbdb7557aee8b2419f9c02b0567734073861b4da5a8424392f78f";
@@ -29,32 +21,7 @@ pub fn expected_fingerprint_for_artifact(artifact_cal: Option<&serde_json::Value
         .unwrap_or(CURRENT_ENCODER_FINGERPRINT)
 }
 
-const TOKEN_PREFIX: &str = "rxa1";
-const MAX_ADAPTER_TOKEN_BYTES: usize = 6_144;
 const STATE_DIM: usize = 768;
-/// Fallback HMAC key used only for local single-user development when `REFLEX_ADAPTER_HMAC_SECRET` is unset.
-/// Production multi-tenant deployments MUST set a private `REFLEX_ADAPTER_HMAC_SECRET`.
-pub const LOCAL_UNSIGNED_DEV_HMAC_KEY: &str = "reflex-adapter-local-dev-hmac-2026";
-
-type HmacSha256 = Hmac<Sha256>;
-
-/// Resolves the HMAC-SHA256 signing secret from `REFLEX_ADAPTER_HMAC_SECRET` (falling back to
-/// `LOCAL_UNSIGNED_DEV_HMAC_KEY` only for local single-user development).
-pub fn resolve_adapter_hmac_secret() -> String {
-    std::env::var("REFLEX_ADAPTER_HMAC_SECRET")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| LOCAL_UNSIGNED_DEV_HMAC_KEY.to_string())
-}
-
-pub fn resolve_adapter_active_kid() -> String {
-    std::env::var("REFLEX_ADAPTER_KID")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "k1".to_string())
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QuantizedVecWire {
@@ -78,7 +45,7 @@ pub struct WireHeadShift {
     pub q_scale: Option<f64>,
 }
 
-/// Bounded policy override fields packed into a calibrated `rxa1.*` adapter token.
+/// Bounded policy settings in the checkpoint.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AdapterPolicyWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,10 +54,10 @@ pub struct AdapterPolicyWire {
     pub early_worth_milli: Option<[u16; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused_read_cap: Option<u8>,
-    /// Reserved signed preset field; not used for Atomic execution.
+    /// Reserved checkpoint field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round2_hard_ceiling: Option<u8>,
-    /// Reserved signed preset field; not used for Atomic execution.
+    /// Reserved checkpoint field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round3_max_extract_urls: Option<u8>,
     /// BM25 score ratio (`0.35..0.85`, default `0.58`) required to unlock a second disjoint window on non-`"hard"` extracts.
@@ -102,13 +69,13 @@ pub struct AdapterPolicyWire {
     /// Per-model `intent_match_score` floor (`0.38..0.62`) required for non-root extracted documents to pass `meets_intent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_meets_intent_floor: Option<f64>,
-    /// Reserved signed preset field; not used for Atomic execution.
+    /// Reserved checkpoint field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_answer_round: Option<u8>,
-    /// Reserved signed preset field; not used for Atomic execution.
+    /// Reserved checkpoint field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broad_taper_round: Option<u8>,
-    /// Reserved signed preset field; not used for Atomic execution.
+    /// Reserved checkpoint field; not used for Atomic execution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r1_highlight_floor: Option<f64>,
 }
@@ -117,7 +84,6 @@ pub struct AdapterPolicyWire {
 pub struct ReflexAdapterWirePayload {
     pub v: u8,
     pub encoder_fingerprint: String,
-    pub kid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset_slug: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,9 +129,9 @@ pub struct ParsedAdapterPolicy {
     pub r1_highlight_floor: Option<f64>,
 }
 
+/// Validated scoring parameters, not an authentication or ownership assertion.
 #[derive(Debug, Clone)]
 pub struct VerifiedReflexAdapter {
-    pub kid: String,
     pub encoder_fingerprint: String,
     pub preset_slug: String,
     pub nn_floor: f64,
@@ -348,11 +314,6 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
         r1_highlight_floor: p.r1_highlight_floor.map(|v| v.clamp(0.50, 1.00)),
     };
     Ok(VerifiedReflexAdapter {
-        kid: if wire.kid.is_empty() {
-            "k1".to_string()
-        } else {
-            wire.kid
-        },
         encoder_fingerprint: wire.encoder_fingerprint,
         preset_slug: wire.preset_slug.unwrap_or_else(|| "custom".to_string()),
         nn_floor: wire.nn_floor.unwrap_or(0.0).clamp(0.0, 0.99),
@@ -363,244 +324,6 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
         set_shape: parse_head_shift(wire.set_shape.as_ref())?,
         policy,
     })
-}
-
-fn pack_wire_for_deflate(payload: &ReflexAdapterWirePayload) -> Result<Vec<u8>> {
-    let mut compact = payload.clone();
-    let mut raw_blob: Vec<u8> = Vec::new();
-    let mut next_slot = 0usize;
-
-    if let Some(cs) = &mut compact.centroids_i8 {
-        for item in cs.iter_mut() {
-            if !item.q_i8.is_empty() {
-                let bytes = B64_STD.decode(item.q_i8.trim()).context("centroid q_i8")?;
-                ensure!(bytes.len() == STATE_DIM, "centroid int8 dim mismatch");
-                raw_blob.extend_from_slice(&bytes);
-                item.q_i8 = format!("@{next_slot}");
-                next_slot += 1;
-            }
-        }
-    }
-    for shift in [
-        &mut compact.worth_reading,
-        &mut compact.extract_relevance,
-        &mut compact.next_step_stop,
-        &mut compact.set_shape,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Some(q_b64) = shift.q_i8.take() {
-            let bytes = B64_STD.decode(q_b64.trim()).context("head q_i8")?;
-            ensure!(bytes.len() == STATE_DIM, "head int8 dim mismatch");
-            raw_blob.extend_from_slice(&bytes);
-            shift.q_i8 = Some(format!("@{next_slot}"));
-            next_slot += 1;
-        }
-    }
-
-    let mut framed = serde_json::to_vec(&compact)?;
-    if !raw_blob.is_empty() {
-        framed.push(0u8);
-        framed.extend_from_slice(&raw_blob);
-    }
-    Ok(framed)
-}
-
-fn unpack_inflated_wire(inflated: &[u8]) -> Result<ReflexAdapterWirePayload> {
-    let (json_slice, blob_slice) = match inflated.iter().position(|&b| b == 0) {
-        Some(pos) => (&inflated[..pos], &inflated[pos + 1..]),
-        None => (inflated, &[][..]),
-    };
-    let mut wire: ReflexAdapterWirePayload = serde_json::from_slice(json_slice)?;
-    if !blob_slice.is_empty() {
-        if let Some(cs) = &mut wire.centroids_i8 {
-            for item in cs.iter_mut() {
-                if let Some(rest) = item.q_i8.strip_prefix('@') {
-                    let slot: usize = rest.parse().context("invalid centroid @slot")?;
-                    let start = slot.saturating_mul(STATE_DIM);
-                    let end = start.saturating_add(STATE_DIM);
-                    ensure!(end <= blob_slice.len(), "truncated centroid int8 trailer");
-                    item.q_i8 = B64_STD.encode(&blob_slice[start..end]);
-                }
-            }
-        }
-        for shift in [
-            &mut wire.worth_reading,
-            &mut wire.extract_relevance,
-            &mut wire.next_step_stop,
-            &mut wire.set_shape,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(rest) = shift.q_i8.as_deref().and_then(|s| s.strip_prefix('@')) {
-                let slot: usize = rest.parse().context("invalid head @slot")?;
-                let start = slot.saturating_mul(STATE_DIM);
-                let end = start.saturating_add(STATE_DIM);
-                ensure!(end <= blob_slice.len(), "truncated head int8 trailer");
-                shift.q_i8 = Some(B64_STD.encode(&blob_slice[start..end]));
-            }
-        }
-    }
-    Ok(wire)
-}
-
-pub fn decode_reflex_adapter_token_wire(token: &str) -> Result<ReflexAdapterWirePayload> {
-    let parts: Vec<&str> = token.trim().split('.').collect();
-    ensure!(
-        parts.len() == 3 && parts[0] == TOKEN_PREFIX,
-        "invalid rxa1 token"
-    );
-    let comp = B64_URL.decode(parts[1])?;
-    let mut dec = DeflateDecoder::new(&comp[..]);
-    let mut inflated = Vec::new();
-    dec.read_to_end(&mut inflated)?;
-    unpack_inflated_wire(&inflated)
-}
-
-pub fn sign_reflex_adapter_token(
-    payload: &ReflexAdapterWirePayload,
-    secret: &str,
-) -> Result<String> {
-    let framed_bytes = pack_wire_for_deflate(payload)?;
-    let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
-    enc.write_all(&framed_bytes)?;
-    let compressed = enc.finish()?;
-    let payload_b64 = B64_URL.encode(compressed);
-    let signing_input = format!("{TOKEN_PREFIX}.{payload_b64}");
-
-    let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).context("HMAC key")?;
-    mac.update(signing_input.as_bytes());
-    let sig = B64_URL.encode(mac.finalize().into_bytes());
-    let token = format!("{signing_input}.{sig}");
-    if token.len() > MAX_ADAPTER_TOKEN_BYTES {
-        bail!("Signed adapter token exceeds {MAX_ADAPTER_TOKEN_BYTES} byte header limit");
-    }
-    Ok(token)
-}
-
-#[derive(Debug)]
-pub enum VerifyAdapterOutcome {
-    Ok(Box<VerifiedReflexAdapter>),
-    Invalid { stale: bool, reason: String },
-}
-
-fn verified_token_cache() -> &'static Mutex<HashMap<String, VerifiedReflexAdapter>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, VerifiedReflexAdapter>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(64)))
-}
-
-pub fn verify_reflex_adapter_token(
-    token: &str,
-    secret: &str,
-    active_kid: &str,
-) -> VerifyAdapterOutcome {
-    verify_reflex_adapter_token_for_fingerprint(
-        token,
-        secret,
-        active_kid,
-        CURRENT_ENCODER_FINGERPRINT,
-    )
-}
-
-pub fn verify_reflex_adapter_token_for_fingerprint(
-    token: &str,
-    secret: &str,
-    active_kid: &str,
-    expected_fingerprint: &str,
-) -> VerifyAdapterOutcome {
-    let trimmed = token.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_ADAPTER_TOKEN_BYTES {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Empty or oversized adapter token".to_string(),
-        };
-    }
-    let parts: Vec<&str> = trimmed.split('.').collect();
-    if parts.len() != 3 || parts[0] != TOKEN_PREFIX || parts[1].is_empty() || parts[2].is_empty() {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Invalid rxa1 token envelope".to_string(),
-        };
-    }
-    let Ok(sig_bytes) = B64_URL.decode(parts[2]) else {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Invalid base64url HMAC signature".to_string(),
-        };
-    };
-    let signing_input = format!("{}.{}", parts[0], parts[1]);
-    let Ok(mut mac) = HmacSha256::new_from_slice(secret.as_bytes()) else {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Invalid HMAC key".to_string(),
-        };
-    };
-    mac.update(signing_input.as_bytes());
-    if mac.verify_slice(&sig_bytes).is_err() {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Invalid adapter HMAC signature".to_string(),
-        };
-    }
-
-    let cache_key = format!("{expected_fingerprint}:{active_kid}:{trimmed}");
-    if let Ok(guard) = verified_token_cache().lock()
-        && let Some(hit) = guard.get(&cache_key)
-    {
-        return VerifyAdapterOutcome::Ok(Box::new(hit.clone()));
-    }
-    let Ok(comp_bytes) = B64_URL.decode(parts[1]) else {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Malformed base64url payload".to_string(),
-        };
-    };
-    let mut dec = DeflateDecoder::new(&comp_bytes[..]);
-    let mut inflated = Vec::new();
-    if dec.read_to_end(&mut inflated).is_err() {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Deflate decompression failed".to_string(),
-        };
-    }
-    let Ok(wire) = unpack_inflated_wire(&inflated) else {
-        return VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: "Malformed adapter JSON or int8 trailer".to_string(),
-        };
-    };
-    if wire.v != 1 {
-        return VerifyAdapterOutcome::Invalid {
-            stale: true,
-            reason: format!("Unsupported adapter version {}", wire.v),
-        };
-    }
-    if wire.kid != active_kid || wire.encoder_fingerprint != expected_fingerprint {
-        return VerifyAdapterOutcome::Invalid {
-            stale: true,
-            reason: format!(
-                "Stale adapter fingerprint ({}, expected {}) or kid ({})",
-                wire.encoder_fingerprint, expected_fingerprint, wire.kid
-            ),
-        };
-    }
-    match parse_wire_payload(wire) {
-        Ok(parsed) => {
-            if let Ok(mut guard) = verified_token_cache().lock() {
-                if guard.len() >= 64 {
-                    guard.clear();
-                }
-                guard.insert(cache_key, parsed.clone());
-            }
-            VerifyAdapterOutcome::Ok(Box::new(parsed))
-        }
-        Err(e) => VerifyAdapterOutcome::Invalid {
-            stale: false,
-            reason: format!("Malformed adapter vectors: {e}"),
-        },
-    }
 }
 
 fn dot768(a: &[f32], b: &[f32]) -> f64 {
@@ -659,6 +382,12 @@ struct ModelCatalogEntry {
 }
 
 const MODEL_CATALOG: &[ModelCatalogEntry] = &[
+    ModelCatalogEntry {
+        slug: "identity",
+        display_name: "Identity",
+        aliases: &[],
+        summary: "Shared model without caller-specific shifts or overrides.",
+    },
     ModelCatalogEntry {
         slug: "mercury-3",
         display_name: "Mercury 3",
@@ -798,15 +527,10 @@ fn find_preset(slug_or_alias: &str) -> Option<&'static ModelCatalogEntry> {
     })
 }
 
-fn preset_to_wire(p: &ModelCatalogEntry, kid: &str) -> ReflexAdapterWirePayload {
-    make_identity_wire(p.slug, CURRENT_ENCODER_FINGERPRINT, kid)
-}
-
-fn make_identity_wire(slug: &str, expected_fp: &str, kid: &str) -> ReflexAdapterWirePayload {
+fn make_identity_wire(slug: &str, expected_fp: &str) -> ReflexAdapterWirePayload {
     ReflexAdapterWirePayload {
         v: 1,
         encoder_fingerprint: expected_fp.to_string(),
-        kid: kid.to_string(),
         preset_slug: Some(slug.to_string()),
         nn_floor: None,
         centroids_f16: None,
@@ -820,19 +544,8 @@ fn make_identity_wire(slug: &str, expected_fp: &str, kid: &str) -> ReflexAdapter
 }
 
 pub fn resolve_builtin_preset(slug_or_alias: &str) -> Option<VerifiedReflexAdapter> {
-    let kid = resolve_adapter_active_kid();
-    if slug_or_alias.trim().eq_ignore_ascii_case("identity") {
-        return parse_wire_payload(make_identity_wire(
-            "identity",
-            CURRENT_ENCODER_FINGERPRINT,
-            &kid,
-        ))
-        .ok();
-    }
-    if let Some(p) = find_preset(slug_or_alias) {
-        return parse_wire_payload(preset_to_wire(p, &kid)).ok();
-    }
-    None
+    let p = find_preset(slug_or_alias)?;
+    parse_wire_payload(make_identity_wire(p.slug, CURRENT_ENCODER_FINGERPRINT)).ok()
 }
 
 pub fn parse_wire_payload_value(val: &serde_json::Value) -> Option<VerifiedReflexAdapter> {
@@ -857,7 +570,7 @@ pub fn resolve_artifact_model_adapter(
 ) -> Option<VerifiedReflexAdapter> {
     if slug_or_alias.trim().eq_ignore_ascii_case("identity") {
         let fp = expected_fingerprint_for_artifact(artifact_cal);
-        return parse_wire_payload(make_identity_wire("identity", fp, "k1")).ok();
+        return parse_wire_payload(make_identity_wire("identity", fp)).ok();
     }
     let cal = artifact_cal?;
     let map = cal.get("model_adapters")?.as_object()?;
@@ -909,62 +622,22 @@ pub fn resolve_artifact_consensus_adapter(
     parse_wire_payload_value(cs)
 }
 
-pub fn resolve_inbound_reflex_adapter(
-    env_token: Option<&str>,
-    env_preset: Option<&str>,
-    input_adapter: Option<&str>,
-    secret: &str,
-    active_kid: &str,
-) -> ResolvedInboundAdapter {
-    resolve_inbound_reflex_adapter_with_artifact(
-        None,
-        None,
-        env_token,
-        env_preset,
-        input_adapter,
-        secret,
-        active_kid,
-    )
-}
-
-pub fn resolve_inbound_reflex_adapter_with_artifact(
+/// Resolve a built-in slug or a custom adapter for this request.
+pub fn resolve_adapter(
     artifact_cal: Option<&serde_json::Value>,
     caller_model: Option<&str>,
     env_token: Option<&str>,
     env_preset: Option<&str>,
     input_adapter: Option<&str>,
-    secret: &str,
-    active_kid: &str,
 ) -> ResolvedInboundAdapter {
-    let expected_fp = CURRENT_ENCODER_FINGERPRINT;
     let candidate = env_token
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or_else(|| input_adapter.map(str::trim).filter(|s| !s.is_empty()));
 
     if let Some(cand) = candidate {
-        if cand.starts_with("rxa1.") {
-            return match verify_reflex_adapter_token_for_fingerprint(
-                cand,
-                secret,
-                active_kid,
-                expected_fp,
-            ) {
-                VerifyAdapterOutcome::Ok(ad) => ResolvedInboundAdapter {
-                    adapter: Some(with_consensus_set_shape(*ad, artifact_cal)),
-                    explicit: true,
-                    stale: false,
-                    warning: None,
-                },
-                VerifyAdapterOutcome::Invalid { stale, reason } => ResolvedInboundAdapter {
-                    adapter: resolve_artifact_consensus_adapter(artifact_cal),
-                    explicit: false,
-                    stale,
-                    warning: Some(format!(
-                        "Ignored X-YDC-Adapter ({reason}); fell back to universal base heads."
-                    )),
-                },
-            };
+        if cand.starts_with("rxp") {
+            return portable::resolve(cand, artifact_cal);
         }
         if let Some(by_art) = resolve_artifact_model_adapter(artifact_cal, cand)
             .or_else(|| resolve_builtin_preset(cand))
@@ -980,9 +653,7 @@ pub fn resolve_inbound_reflex_adapter_with_artifact(
             adapter: resolve_artifact_consensus_adapter(artifact_cal),
             explicit: false,
             stale: false,
-            warning: Some(format!(
-                "Unknown adapter preset '{cand}'; fell back to universal base heads."
-            )),
+            warning: Some("Unknown adapter; fell back to universal base heads.".into()),
         };
     }
 
@@ -1036,8 +707,7 @@ pub fn list_reflex_adapter_resources() -> Vec<AdapterResourceDescriptor> {
         uri: "reflex://adapters/catalog".to_string(),
         name: "reflex-adapters-catalog".to_string(),
         title: "Reflex Per-Model Adapter Catalog".to_string(),
-        description: "Index of pre-calibrated ~3-5 KB stateless adapters for Reflex callers."
-            .to_string(),
+        description: "Built-in adapters: identity and caller presets.".to_string(),
         mime_type: "application/json",
     });
     for p in MODEL_CATALOG {
@@ -1052,19 +722,13 @@ pub fn list_reflex_adapter_resources() -> Vec<AdapterResourceDescriptor> {
     out
 }
 
-pub fn read_reflex_adapter_resource(
-    uri: &str,
-    secret: &str,
-    kid: &str,
-) -> Option<(String, &'static str, String)> {
-    read_reflex_adapter_resource_with_artifact(None, uri, secret, kid)
+pub fn read_reflex_adapter_resource(uri: &str) -> Option<(String, &'static str, String)> {
+    read_reflex_adapter_resource_with_artifact(None, uri)
 }
 
 pub fn read_reflex_adapter_resource_with_artifact(
     artifact_cal: Option<&serde_json::Value>,
     uri: &str,
-    secret: &str,
-    kid: &str,
 ) -> Option<(String, &'static str, String)> {
     let active_fp = CURRENT_ENCODER_FINGERPRINT;
     if artifact_cal.is_some_and(|cal| {
@@ -1086,14 +750,12 @@ pub fn read_reflex_adapter_resource_with_artifact(
         let models: Vec<serde_json::Value> = MODEL_CATALOG
             .iter()
             .map(|p| {
-                let mut w = art_models
+                let w = art_models
                     .and_then(|m| m.get(p.slug))
                     .and_then(|v| {
                         serde_json::from_value::<ReflexAdapterWirePayload>(v.clone()).ok()
                     })
-                    .unwrap_or_else(|| preset_to_wire(p, kid));
-                w.kid = kid.to_string();
-                w.encoder_fingerprint = active_fp.to_string();
+                    .unwrap_or_else(|| make_identity_wire(p.slug, active_fp));
                 let is_identity = w.worth_reading.is_none()
                     && w.extract_relevance.is_none()
                     && w.next_step_stop.is_none()
@@ -1112,10 +774,9 @@ pub fn read_reflex_adapter_resource_with_artifact(
         let body = serde_json::to_string_pretty(&json!({
             "calibration_version": cal_version,
             "encoder_fingerprint": active_fp,
-            "kid": kid,
             "usage": {
                 "preset_header": "X-YDC-Adapter-Preset: <slug>",
-                "signed_token_header": "X-YDC-Adapter: <adapter_token>",
+                "custom_header": "X-YDC-Adapter: <adapter_token>",
             },
             "models": models,
         }))
@@ -1124,46 +785,16 @@ pub fn read_reflex_adapter_resource_with_artifact(
     }
 
     let slug = uri.strip_prefix("reflex://adapters/model/")?.trim();
-    if slug.eq_ignore_ascii_case("identity") {
-        let wire = make_identity_wire("identity", active_fp, kid);
-        let token = sign_reflex_adapter_token(&wire, secret).ok()?;
-        let body = serde_json::to_string_pretty(&json!({
-            "uri": "reflex://adapters/model/identity",
-            "slug": "identity",
-            "display_name": "Identity (Unshifted Default Reflex Heads)",
-            "aliases": ["identity"],
-            "summary": "Shared behavior without caller-specific shifts or overrides. Default for unknown models.",
-            "identity": true,
-            "encoder_fingerprint": active_fp,
-            "kid": kid,
-            "byte_length": token.len(),
-            "policy": serde_json::Value::Null,
-            "adapter_token": token,
-            "mcp_headers_example": {
-                "X-YDC-Adapter": token,
-                "X-YDC-Adapter-Preset": "identity",
-            }
-        }))
-        .ok()?;
-        return Some((
-            "reflex://adapters/model/identity".to_string(),
-            "application/json",
-            body,
-        ));
-    }
     let p = find_preset(slug);
     let canonical_slug = p.map_or(slug, |pr| pr.slug);
-    let mut wire = art_models
+    let wire = art_models
         .and_then(|m| m.get(canonical_slug))
         .and_then(|v| serde_json::from_value::<ReflexAdapterWirePayload>(v.clone()).ok())
-        .or_else(|| p.map(|pr| preset_to_wire(pr, kid)))?;
-    wire.kid = kid.to_string();
-    wire.encoder_fingerprint = active_fp.to_string();
+        .or_else(|| p.map(|pr| make_identity_wire(pr.slug, active_fp)))?;
     let is_identity = wire.worth_reading.is_none()
         && wire.extract_relevance.is_none()
         && wire.next_step_stop.is_none()
         && wire.policy.is_none();
-    let token = sign_reflex_adapter_token(&wire, secret).ok()?;
     let canonical_uri = format!("reflex://adapters/model/{canonical_slug}");
     let body = serde_json::to_string_pretty(&json!({
         "uri": canonical_uri,
@@ -1173,12 +804,8 @@ pub fn read_reflex_adapter_resource_with_artifact(
         "summary": p.map_or("Artifact-calibrated model adapter", |pr| pr.summary),
         "identity": is_identity,
         "encoder_fingerprint": active_fp,
-        "kid": kid,
-        "byte_length": token.len(),
         "policy": wire.policy,
-        "adapter_token": token,
         "mcp_headers_example": {
-            "X-YDC-Adapter": token,
             "X-YDC-Adapter-Preset": canonical_slug,
         }
     }))

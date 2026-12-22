@@ -177,28 +177,6 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_and_model_adapters() {
     );
     assert!(matches!(exhausted, SearchPlanOutcome::BudgetExhausted));
 
-    let ceil_wire = reflex_search::adapter::ReflexAdapterWirePayload {
-        v: 1,
-        encoder_fingerprint: reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT.to_string(),
-        kid: reflex_search::adapter::resolve_adapter_active_kid(),
-        preset_slug: Some("muse-wonder-1.0".to_string()),
-        nn_floor: None,
-        centroids_f16: None,
-        centroids_i8: None,
-        worth_reading: None,
-        extract_relevance: None,
-        next_step_stop: None,
-        set_shape: None,
-        policy: Some(reflex_search::adapter::AdapterPolicyWire {
-            round2_hard_ceiling: Some(6),
-            ..Default::default()
-        }),
-    };
-    let ceil_tok = reflex_search::adapter::sign_reflex_adapter_token(
-        &ceil_wire,
-        &reflex_search::adapter::resolve_adapter_hmac_secret(),
-    )
-    .expect("sign test adapter");
     let planned = search_plan(
         None,
         json!({
@@ -206,7 +184,7 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_and_model_adapters() {
         "query":"\"exact segment\" operating margin 2025"
         }),
         PlanContext {
-            adapter_token: Some(ceil_tok),
+            adapter_preset: Some("muse-wonder-1.0".into()),
             search_overrides: serde_json::from_value(json!({"knowledge":{"mode":"off"}})).unwrap(),
             ..PlanContext::default()
         },
@@ -501,7 +479,35 @@ fn model_catalog_identity_and_active_routes() {
     let original: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("calibration.json")).unwrap()).unwrap();
     assert_eq!(cal, &original, "the catalog must load without SDK overlays");
-    assert_eq!(cal["model_adapters"].as_object().unwrap().len(), 20);
+    let checkpoint = cal["model_adapters"].as_object().unwrap();
+    assert_eq!(checkpoint.len(), 20);
+    let (_, _, catalog) =
+        read_reflex_adapter_resource_with_artifact(Some(cal), "reflex://adapters/catalog").unwrap();
+    let catalog: Value = serde_json::from_str(&catalog).unwrap();
+    let models = catalog["models"].as_array().unwrap();
+    assert_eq!(models.len(), 22);
+    for entry in models {
+        let slug = entry["slug"].as_str().unwrap();
+        let route = resolve_adapter(Some(cal), None, None, Some(slug), None);
+        assert!(route.explicit && route.warning.is_none(), "{slug}");
+        let ad = route.adapter.unwrap();
+        assert_eq!(ad.preset_slug, slug);
+        assert_eq!(entry["identity"], ad.is_identity(), "{slug}");
+        if let Some(wire) = checkpoint.get(slug) {
+            let direct = parse_wire_payload_value(wire).unwrap();
+            assert_eq!(entry["policy"], wire["policy"], "{slug}");
+            let state = direct
+                .extract_relevance
+                .as_ref()
+                .and_then(|h| h.w.as_deref());
+            let score = |a: &VerifiedReflexAdapter| {
+                apply_adapter_prob_shift(0.43, state, a.extract_relevance.as_ref(), Some(a))
+            };
+            assert_eq!(score(&ad), score(&direct), "{slug}");
+        } else {
+            assert!(ad.is_identity());
+        }
+    }
     for slug in [
         "deepseek-v4.1-flash-1214",
         "deepseek-v4.1-flash-1017",
@@ -515,17 +521,9 @@ fn model_catalog_identity_and_active_routes() {
         "minimax-m3",
     ] {
         let route = |token: Option<&str>| {
-            resolve_inbound_reflex_adapter_with_artifact(
-                Some(cal),
-                Some(slug),
-                token,
-                None,
-                None,
-                "secret",
-                "k1",
-            )
-            .adapter
-            .unwrap()
+            resolve_adapter(Some(cal), Some(slug), token, None, None)
+                .adapter
+                .unwrap()
         };
         let active = route(None);
         assert_eq!(active.preset_slug, slug);
@@ -536,21 +534,24 @@ fn model_catalog_identity_and_active_routes() {
         let p = apply_adapter_prob_shift(0.5, Some(w), Some(head), Some(&active));
         assert!(p > 0.5, "{slug}");
         let uri = format!("reflex://adapters/model/{slug}");
-        let (_, _, body) =
-            read_reflex_adapter_resource_with_artifact(Some(cal), &uri, "secret", "k1").unwrap();
+        let (_, _, body) = read_reflex_adapter_resource_with_artifact(Some(cal), &uri).unwrap();
         let resource: serde_json::Value = serde_json::from_str(&body).unwrap();
-        let token = resource["adapter_token"].as_str().unwrap();
-        assert!(token.len() < 4096);
-        let signed = route(Some(token));
-        assert_eq!(signed.extract_relevance.unwrap().w.as_ref(), Some(w));
+        assert!(resource.get("adapter_token").is_none() && resource.get("kid").is_none());
+        assert_eq!(
+            resource["mcp_headers_example"],
+            json!({"X-YDC-Adapter-Preset":slug})
+        );
+        let builtin = route(resource["slug"].as_str());
+        assert_eq!(builtin.extract_relevance.unwrap().w.as_ref(), Some(w));
         assert!(route(Some("identity")).is_identity());
-        let mut old: ReflexAdapterWirePayload =
-            serde_json::from_value(original["model_adapters"][slug].clone()).unwrap();
-        old.extract_relevance = None;
-        let token = sign_reflex_adapter_token(&old, "secret").unwrap();
-        let legacy = route(Some(&token));
-        assert_eq!(legacy.preset_slug, slug);
-        assert!(legacy.extract_relevance.is_none());
+        assert_eq!(
+            resource["policy"],
+            original["model_adapters"][slug]["policy"]
+        );
+        assert_eq!(
+            builtin.policy.doc_meets_intent_floor,
+            active.policy.doc_meets_intent_floor
+        );
     }
     for slug in [
         "deepseek-v4-pro",
@@ -573,17 +574,72 @@ fn model_catalog_identity_and_active_routes() {
         "unknown",
         "deepseek-v4.1-flash-unknown",
     ] {
-        let route = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
-            Some(cal),
-            Some(slug),
-            None,
-            None,
-            None,
-            "secret",
-            "k1",
-        );
+        let route = resolve_adapter(Some(cal), Some(slug), None, None, None);
         assert!(route.adapter.unwrap().is_identity(), "{slug}");
     }
+}
+
+#[test]
+fn portable_scoring_changes_only_the_requested_read_of_a_cached_page() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use reflex_search::adapter::{CURRENT_ENCODER_FINGERPRINT, encode_int8_vec};
+    let Some(dir) = cached_model_artifact_dir() else {
+        return;
+    };
+    let engine = S1Engine::load(&dir).unwrap();
+    let mut cache = PublicPageLru::default();
+    let url = "https://example.org/report";
+    let args =
+        json!({"requests":[{"url":url,"document_intent":"What was total revenue in 2024?"}]});
+    let reply = UpstreamExtractSlotResponse {
+        slot_idx: 0,
+        raw_json: Some(
+            json!({"url":url,"contents":{"full_page":{"markdown":"Total revenue in 2024 was $225 million, up from $180 million in 2023."}}}),
+        ),
+        billed: None,
+        http_status_error: None,
+        transport_error: None,
+    };
+    let (q, scale) = encode_int8_vec(&[0.; 768]);
+    let data = json!({"encoder_fingerprint":CURRENT_ENCODER_FINGERPRINT, "target":"extract_relevance",
+        "q_i8":q, "q_scale":scale, "temp_scale":1.65});
+    let token = format!("rxp1.{}", URL_SAFE_NO_PAD.encode(data.to_string()));
+    let mut read = |meta_adapter, hits| {
+        let ctx = PlanContext {
+            meta_adapter,
+            adapter_preset: Some("identity".into()),
+            ..Default::default()
+        };
+        let ExtractPlanOutcome::Ready { state } =
+            extract_plan(Some(&engine), &mut cache, args.clone(), ctx)
+        else {
+            panic!()
+        };
+        assert_eq!(state.cache_hits, hits);
+        let state = serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        let out = reflex_search::pipeline::extract_reduce(
+            Some(&engine),
+            &mut cache,
+            state,
+            if hits == 0 {
+                std::slice::from_ref(&reply)
+            } else {
+                &[]
+            },
+        );
+        assert!(!out.content.join("").contains("rxp1."));
+        out.structured_content.unwrap()
+    };
+    let baseline = read(None, 0);
+    let custom = read(Some(token), 1);
+    assert_eq!(custom["adapter_applied"], "custom");
+    assert_eq!(
+        custom["results"][0]["markdown"],
+        baseline["results"][0]["markdown"]
+    );
+    let score = |v: &Value| v["results"][0]["intent_match_score"].as_f64().unwrap();
+    assert!((score(&custom) - 0.5).abs() < (score(&baseline) - 0.5).abs());
+    assert_eq!(baseline, read(None, 1));
 }
 
 #[test]
@@ -720,7 +776,13 @@ fn core_ffi_exposes_artifact_adapters_and_skills_without_mcp() {
         let list_val: Value =
             serde_json::from_slice(std::slice::from_raw_parts(p_list, len as usize)).unwrap();
         reflex_search_buf_free(p_list, len);
-        assert_eq!(list_val.as_array().unwrap().len(), 22); // catalog + 21 public models
+        assert!(
+            list_val
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["uri"] == "reflex://adapters/model/identity")
+        );
 
         let req_ad = br#"{"uri":"reflex://adapters/model/glm-5.4"}"#;
         let p_ad = reflex_search_call(
@@ -736,11 +798,10 @@ fn core_ffi_exposes_artifact_adapters_and_skills_without_mcp() {
             serde_json::from_slice(std::slice::from_raw_parts(p_ad, len as usize)).unwrap();
         reflex_search_buf_free(p_ad, len);
         assert_eq!(ad_val["adapter"]["slug"], json!("glm-5.4"));
-        assert!(
-            ad_val["adapter"]["adapter_token"]
-                .as_str()
-                .unwrap()
-                .starts_with("rxa1.")
+        assert!(ad_val["adapter"].get("adapter_token").is_none());
+        assert_eq!(
+            ad_val["adapter"]["mcp_headers_example"]["X-YDC-Adapter-Preset"],
+            "glm-5.4"
         );
 
         let req_sk = br#"{"uri":"skill://you-calibrate/SKILL.md"}"#;
@@ -818,7 +879,7 @@ fn multilingual_extract_hints_preserve_terms() {
 }
 
 #[test]
-fn empty_search_and_stale_cross_version_tokens_behave_safely() {
+fn empty_search_and_unsupported_tokens_behave_safely() {
     let Some(model_dir) = cached_model_artifact_dir() else {
         return;
     };
@@ -872,81 +933,46 @@ fn empty_search_and_stale_cross_version_tokens_behave_safely() {
             .is_none()
     );
 
-    // 3. Cross-version rxa1.* token (v0.4.1/v0.4.5 fingerprint) is rejected as stale=true on v1.0.0
-    let stale_v045_wire = reflex_search::adapter::ReflexAdapterWirePayload {
-        v: 1,
-        encoder_fingerprint: "reflex-search-0.4.0:legacy".to_string(),
-        kid: "k1".to_string(),
-        preset_slug: Some("legacy-v045".to_string()),
-        nn_floor: None,
-        centroids_f16: None,
-        centroids_i8: None,
-        worth_reading: None,
-        extract_relevance: None,
-        next_step_stop: None,
-        set_shape: None,
-        policy: None,
-    };
-    let secret = reflex_search::adapter::resolve_adapter_hmac_secret();
-    let stale_tok =
-        reflex_search::adapter::sign_reflex_adapter_token(&stale_v045_wire, &secret).unwrap();
-    let resolved = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+    let resolved = reflex_search::adapter::resolve_adapter(
         Some(engine.artifact_calibration()),
         None,
-        Some(&stale_tok),
+        Some("rxa1.obsolete.token"),
         None,
         None,
-        &secret,
-        "k1",
-    );
-    assert!(
-        resolved.stale,
-        "v0.4.5 token must be flagged stale on v1.0.0"
     );
     assert!(!resolved.explicit);
-    assert!(
-        resolved
-            .warning
-            .unwrap()
-            .contains("Stale adapter fingerprint")
-    );
+    assert!(!resolved.warning.unwrap().contains("obsolete"));
 
     // 4. Explicit "identity" preset & unknown models ("claude-sonnet-4-6") resolve cleanly to unshifted v1.0.0 identity
-    let explicit_id = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+    let explicit_id = reflex_search::adapter::resolve_adapter(
         Some(engine.artifact_calibration()),
         None,
         None,
         Some("identity"),
         None,
-        &secret,
-        "k1",
     );
     assert!(explicit_id.explicit);
     assert!(!explicit_id.stale);
     assert!(explicit_id.warning.is_none());
     assert!(explicit_id.adapter.unwrap().is_identity());
 
-    let unknown_model = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+    let unknown_model = reflex_search::adapter::resolve_adapter(
         Some(engine.artifact_calibration()),
         Some("claude-sonnet-4-6"),
         None,
         None,
         None,
-        &secret,
-        "k1",
     );
     assert!(!unknown_model.stale);
     assert!(unknown_model.warning.is_none());
     assert!(unknown_model.adapter.unwrap().is_identity());
 
-    let prefixed = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
+    let prefixed = reflex_search::adapter::resolve_adapter(
         Some(engine.artifact_calibration()),
         Some("youdotcom/qwen3.8-flash"),
         None,
         None,
         None,
-        &secret,
-        "k1",
     );
     assert_eq!(
         prefixed.adapter.as_ref().map(|a| a.preset_slug.as_str()),

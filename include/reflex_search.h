@@ -16,12 +16,12 @@
  *   - "search_reduce"   — select whole passages from one final upstream response
  *   - "extract_plan"    — SSRF validation, PublicPageLru lookup, & upstream extract plan
  *   - "extract_reduce"  — compact H selection with BM25 fallback, intent relevance scoring, & recovery hints
- *   - "calibrate"       — stateless `< 4 KB` `int8` `rxa1.*` System-1 `you-calibrate` fitting
+ *   - "calibrate"       — fit a portable custom adapter (`rxp1.*`, under 4 KiB)
  *   - "bm25_window"     — standalone intent-centered BM25 window selection
  *   - "decide_batch"    — direct `/v1/systemone_batch` evaluation on `S1Engine`
  *   - "list_adapters"   — list built-in model adapter resource descriptors
- *   - "read_adapter"    — read & sign a `reflex://adapters/*` resource
- *   - "resolve_adapter" — verify/resolve an inbound `X-YDC-Adapter` token or model slug
+ *   - "read_adapter"    — read a built-in `reflex://adapters/*` resource
+ *   - "resolve_adapter" — resolve a custom adapter or built-in slug
  *   - "read_skill"      — list embedded files with {} or read a URI under skill://you-web/ or skill://you-calibrate/
  *   - "plan_weights"    — sans-I/O download plan & SHA-256 manifest for `youdotcom/reflex-search`
  *   - "last_error"      — retrieve the most recent error message on this process

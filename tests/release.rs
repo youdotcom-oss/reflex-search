@@ -1,20 +1,81 @@
-use reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact as resolve;
+use reflex_search::adapter::resolve_adapter as resolve;
 use reflex_search::pipeline::{PlanContext, SearchPlanOutcome, search_plan};
 use serde_json::json;
 
 #[test]
-fn cached_model_token_is_verified_after_signing_key_rotation() {
+fn portable_correction_is_request_scoped_and_does_not_claim_an_issuer() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use reflex_search::adapter::*;
-    let wire=serde_json::from_value(json!({"v":1,"kid":"k1","encoder_fingerprint":CURRENT_ENCODER_FINGERPRINT,"preset_slug":"identity"})).unwrap();
-    let token = sign_reflex_adapter_token(&wire, "first").unwrap();
-    assert!(matches!(
-        verify_reflex_adapter_token(&token, "first", "k1"),
-        VerifyAdapterOutcome::Ok(_)
-    ));
-    assert!(matches!(
-        verify_reflex_adapter_token(&token, "second", "k1"),
-        VerifyAdapterOutcome::Invalid { .. }
-    ));
+    let mut direction = vec![0.; 768];
+    direction[0] = 0.75;
+    let (q, scale) = encode_int8_vec(&direction);
+    let data = json!({"encoder_fingerprint": CURRENT_ENCODER_FINGERPRINT,
+        "target":"extract_relevance", "q_i8": q, "q_scale": scale, "temp_scale":1.0,
+        "doc_meets_intent_floor":0.52});
+    let token = format!("rxp1.{}", URL_SAFE_NO_PAD.encode(data.to_string()));
+    let route = |direct, meta| resolve(None, None, direct, Some("identity"), meta);
+    for result in [route(Some(&token), None), route(None, Some(&token))] {
+        assert!(result.explicit && !result.stale && result.warning.is_none());
+        let ad = result.adapter.unwrap();
+        assert_eq!(ad.preset_slug, "custom");
+
+        assert_eq!(ad.policy.doc_meets_intent_floor, Some(0.52));
+        let p = apply_adapter_prob_shift(
+            0.5,
+            Some(&direction),
+            ad.extract_relevance.as_ref(),
+            Some(&ad),
+        );
+        assert!((p - 0.63703).abs() < 0.0001);
+    }
+    assert!(route(None, None).adapter.unwrap().is_identity());
+}
+
+#[test]
+fn portable_inputs_are_bounded_and_cannot_select_privileged_fields() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use reflex_search::adapter::*;
+    let (q, scale) = encode_int8_vec(&[0.01; 768]);
+    let data = json!({"encoder_fingerprint": CURRENT_ENCODER_FINGERPRINT,
+        "target":"extract_relevance", "q_i8":q, "q_scale":scale, "temp_scale":1.0});
+    let encode = |d: &serde_json::Value| format!("rxp1.{}", URL_SAFE_NO_PAD.encode(d.to_string()));
+    let check = |s: &str, stale, cal| {
+        let r = resolve(cal, Some("glm-5.4"), Some(s), None, Some("identity"));
+        assert!(!r.explicit && r.adapter.is_none());
+        assert_eq!(r.stale, stale);
+        assert!(!r.warning.unwrap().contains(s));
+    };
+    for s in [
+        "rxp1.%%%".to_string(),
+        "rxp2.private".into(),
+        format!("rxp1.{}", "x".repeat(4091)),
+        format!("rxp1.{}", URL_SAFE_NO_PAD.encode("{")),
+    ] {
+        check(&s, false, None);
+    }
+    for (field, value) in [
+        ("preset_slug", json!("identity")),
+        ("kid", json!("k1")),
+        ("policy", json!({"focused_read_cap":2})),
+        ("target", json!("set_shape")),
+        ("q_scale", json!(-0.001)),
+        ("q_scale", json!(1e200)),
+        ("q_i8", json!("AAAA")),
+        ("q_i8", json!("?".repeat(1024))),
+        ("temp_scale", json!(0)),
+        ("doc_meets_intent_floor", json!(0.37)),
+        ("bare_root_min_score", json!(0.49)),
+        ("bm25_secondary_peak_ratio", json!(0.86)),
+    ] {
+        let mut bad = data.clone();
+        bad[field] = value;
+        check(&encode(&bad), false, None);
+    }
+    let stale = json!({"encoder_fingerprint":"older"});
+    check(&encode(&data), true, Some(&stale));
+    let mut old = data;
+    old["encoder_fingerprint"] = json!("older");
+    check(&encode(&old), true, None);
 }
 
 #[test]
@@ -68,6 +129,13 @@ fn web_skill_examples_use_atomic_inputs() {
 fn calibration_advertises_only_model_cases_and_nullable_output() {
     let c = reflex_search::tool_specs::canonical_calibrate_contract();
     assert_eq!(c.input_schema["required"], json!(["target", "cases"]));
+    assert!(c.output_schema["properties"].get("kid").is_none());
+    assert!(
+        !c.output_schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("kid"))
+    );
     let properties = &c.input_schema["properties"];
     assert_eq!(properties["caller_model"]["type"], "string");
     assert_eq!(
@@ -171,13 +239,8 @@ fn non_model_catalog_cannot_reactivate_old_policy_or_resign_it() {
     let cal = json!({"encoder_fingerprint":"old", "model_adapters":{"mercury-3":{"v":1,"kid":"k1","encoder_fingerprint":"old","preset_slug":"mercury-3","policy":{"doc_meets_intent_floor":0.43}}}});
     assert!(resolve_artifact_model_adapter(Some(&cal), "mercury-3").is_none());
     assert!(
-        read_reflex_adapter_resource_with_artifact(
-            Some(&cal),
-            "reflex://adapters/model/mercury-3",
-            "test",
-            "k1"
-        )
-        .is_none()
+        read_reflex_adapter_resource_with_artifact(Some(&cal), "reflex://adapters/model/mercury-3")
+            .is_none()
     );
 }
 
@@ -188,7 +251,7 @@ fn muse_callers_default_to_identity_even_with_a_nonidentity_consensus() {
         "v":1,"kid":"k1","encoder_fingerprint":fp,"preset_slug":"shared",
         "extract_relevance":{"delta_b":0.08}
     }});
-    let route = |name| resolve(Some(&cal), Some(name), None, None, None, "test", "k1");
+    let route = |name| resolve(Some(&cal), Some(name), None, None, None);
     assert!(!route("unknown").adapter.unwrap().is_identity());
     for name in [
         "muse-ember-1.0",
@@ -210,17 +273,9 @@ fn explicit_identity_overrides_an_automatically_selected_caller() {
         "mercury-3":{"v":1,"kid":"k1","encoder_fingerprint":fp,"preset_slug":"mercury-3","policy":{"doc_meets_intent_floor":0.43}}
     }});
     let route = |preset| {
-        resolve(
-            Some(&cal),
-            Some("mercury-3"),
-            None,
-            preset,
-            None,
-            "test",
-            "k1",
-        )
-        .adapter
-        .unwrap()
+        resolve(Some(&cal), Some("mercury-3"), None, preset, None)
+            .adapter
+            .unwrap()
     };
     assert_eq!(route(None).policy.doc_meets_intent_floor, Some(0.43));
     assert!(route(Some("identity")).is_identity());

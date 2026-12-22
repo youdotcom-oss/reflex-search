@@ -100,7 +100,7 @@ Discover supported settings at `tools/list` → `you-search` → `_meta["com.you
 
 ## Migrate an existing integration
 
-**Upgrading from SDK 0.7.0:** pair SDK 1.0.0 with model 1.0.0. If you set `S1_ARTIFACT_DIR`, use a separate directory for the new bundle so older processes keep their original calibration. The new `calibration.json` includes the ten extraction heads; do not apply a second correction. The encoder fingerprint and `rxa1` token format are unchanged.
+**Upgrading from SDK 0.7.0:** pair SDK 1.0.1 with model 1.0.0. If you set `S1_ARTIFACT_DIR`, use a separate directory for the new bundle so older processes keep their original calibration. The new `calibration.json` includes the ten extraction heads; do not apply a second correction. The encoder fingerprint is unchanged.
 
 Register `you-search` and `you-extract` by their exact MCP names. Remove `sub_queries`, progression fields and calls to the C ABI `harness` operation. The host now tracks prior reads, chooses follow-up actions and enforces retention policy. Regenerate serialized plans rather than reusing old ones. Search and extraction report `you/reflex.schema_version` `1.0.0`; calibration still reports `d0-v1`.
 
@@ -125,6 +125,10 @@ Only trusted host code should supply endpoint overrides, credentials or headers.
 Clients supporting MCP skills can use `skills/list` and `skills/get`. Resource clients can read `skill://you-web/SKILL.md` or `skill://you-calibrate/SKILL.md` when advertised. Otherwise load the linked files explicitly or omit them.
 
 The **skill** and **tool** named `you-calibrate` are separate capabilities. A remote service can offer guidance without accepting calibration data. Check `tools/list` and operator policy independently. Keep fitting outside the ordinary research loop: only submit authorized labeled cases through a trusted host that protects the returned token. Fitting does not update a running service.
+
+**Selecting an adapter.** Built-ins use a slug (`identity` or a caller preset). For a custom adapter, save the `adapter_token` returned by `you-calibrate` and pass it in `ExecuteContext.adapter_token` or `PlanContext.adapter_token`. The reference MCP server accepts either form in `params._meta["you/adapter"]`. An HTTP host can map `X-YDC-Adapter` to the token and `X-YDC-Adapter-Preset` to the slug. Use `adapter::resolve_adapter` for a local routing check. Neither category needs a signing secret. Keep adapter data out of logs and model arguments.
+
+**Migrating from 1.0.0.** Upgrade both ends before using `rxp1` custom adapters. The encoder fingerprint must match. Calibration no longer returns `kid`. Built-in resource readers no longer take key arguments or return signed tokens; select the returned `slug` instead. Previously signed tokens are not supported. Use the built-in slug or rerun `you-calibrate` to create a custom adapter. This does not change API authentication.
 
 ## Before sending production traffic
 
