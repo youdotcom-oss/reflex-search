@@ -24,7 +24,7 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 }
 ```
 
-The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/cf55a02332094c58b0984e410b7f364d67a3bbee). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
+The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/7c4f3887fbc89b14acdd39c3499d70559c6ea142). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
 Refresh tool registrations from `tools/list`. Expose only search and extraction for research. `you-calibrate` is optional and intended for offline evaluation.
 
@@ -120,6 +120,26 @@ Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::proj
 
 ## Evaluation
 
-On a 69-question assistant mix, standalone MCP scored 86.01% versus 86.86% for managed `web_auto`. The difference was inconclusive. Standalone scored lower on all three deep-research benchmarks. Across 159 unique questions it used 24.6% fewer caller input tokens and 19.5% fewer completion tokens, but median latency on the assistant mix increased from 4.10 to 5.53 seconds. These results compare complete agent systems using DeepSeek V4.1 Flash, not just the encoder. See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/cf55a02332094c58b0984e410b7f364d67a3bbee/README.md#evaluation-and-limitations) for methods and limitations.
+We tested standalone Reflex MCP in the **Pi CLI**, which exposes tools directly, and **OpenBot’s Pi client**, which discovers tools on demand. These tests compare complete agent systems, not the encoder alone.
 
-[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/cf55a02332094c58b0984e410b7f364d67a3bbee/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
+### Assistant mix
+
+On 54 everyday tasks, Reflex passed **312 of 324 attempts** versus **307** for managed `web_auto`, using **30.2% fewer caller input tokens** and **22.7% fewer completion tokens**. Pi tied at 155 passes each. OpenBot accounted for the five additional passes (157 vs. 152).
+
+The full mix adds 15 deep-research questions to those 54 tasks (6 personal, 33 synthetic and 15 light searches). We used DeepSeek V4.1 Flash with deployment defaults and three attempts per question per host and system. Mean scores include partial credit:
+
+| Host | Everyday: Reflex | Everyday: `web_auto` | Full mix: Reflex | Full mix: `web_auto` |
+| --- | ---: | ---: | ---: | ---: |
+| Pi | 95.11% | 95.39% | 84.71% | 87.57% |
+| OpenBot | 95.64% | 93.83% | 87.31% | 86.14% |
+| Both | 95.37% | 94.61% | 86.01% | 86.86% |
+
+Neither the everyday lead nor the full-mix deficit was conclusive. On the full mix, Reflex used 22.9% fewer input tokens. Median delivery was slower (5.53 vs. 4.10 seconds), but the 90th percentile was faster (45.81 vs. 72.77 seconds). Managed search scored higher on all three deep-research benchmarks: DRACO, Finance Agent and MedBrowseComp.
+
+### Across 19 caller models
+
+In a separate test of 12 numeric lookups at temperature zero, Reflex answered 640/684 attempts correctly in Pi and 653/684 in OpenBot, versus 634 and 630 for `web_auto`. Both systems solved 450/456 caller–host–question combinations at least once in three tries. The earlier hosted MCP matched Reflex’s 1,293/1,368 correct attempts overall. This narrower test did not run the full assistant mix across 19 models.
+
+See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/7c4f3887fbc89b14acdd39c3499d70559c6ea142/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
+
+[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/7c4f3887fbc89b14acdd39c3499d70559c6ea142/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
