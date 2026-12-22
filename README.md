@@ -24,7 +24,7 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 }
 ```
 
-The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/7c4f3887fbc89b14acdd39c3499d70559c6ea142). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
+The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/51f2a10d711c9f73407259cb7caf6e0b54558ca1). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
 Refresh tool registrations from `tools/list`. Expose only search and extraction for research. `you-calibrate` is optional and intended for offline evaluation.
 
@@ -122,6 +122,8 @@ Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::proj
 
 We tested standalone Reflex MCP in the **Pi CLI**, which exposes tools directly, and **OpenBot’s Pi client**, which discovers tools on demand. These tests compare complete agent systems, not the encoder alone.
 
+**Skill usage:** Neither Pi nor OpenBot used the optional [you-web skill](skills/you-web/SKILL.md) in these evaluations. The agents used the MCP tool descriptions without the skill’s additional guidance.
+
 ### Assistant mix
 
 On 54 everyday tasks, Reflex passed **312 of 324 attempts** versus **307** for managed `web_auto`, using **30.2% fewer caller input tokens** and **22.7% fewer completion tokens**. Pi tied at 155 passes each. OpenBot accounted for the five additional passes (157 vs. 152).
@@ -140,6 +142,6 @@ Neither the everyday lead nor the full-mix deficit was conclusive. On the full m
 
 In a separate test of 12 numeric lookups at temperature zero, Reflex answered 640/684 attempts correctly in Pi and 653/684 in OpenBot, versus 634 and 630 for `web_auto`. Both systems solved 450/456 caller–host–question combinations at least once in three tries. The earlier hosted MCP matched Reflex’s 1,293/1,368 correct attempts overall. This narrower test did not run the full assistant mix across 19 models.
 
-See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/7c4f3887fbc89b14acdd39c3499d70559c6ea142/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
+See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/51f2a10d711c9f73407259cb7caf6e0b54558ca1/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
 
-[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/7c4f3887fbc89b14acdd39c3499d70559c6ea142/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
+[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/51f2a10d711c9f73407259cb7caf6e0b54558ca1/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
