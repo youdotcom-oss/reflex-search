@@ -347,7 +347,7 @@ async fn rejects_rollout_traces_with_base_adapter() {
     let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
+    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v1.0.0"));
     let srv = test_server(Some(engine));
 
     let (c_io, s_io) = tokio::io::duplex(512 * 1024);

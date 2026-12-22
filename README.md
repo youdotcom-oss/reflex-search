@@ -2,7 +2,7 @@
 
 Give your agent two tools. **`you-search`** selects whole passages from one query, preserving upstream web order. **`you-extract`** reads a webpage or PDF for specific evidence using the [local CPU model](https://huggingface.co/youdotcom/reflex-search). You.com handles retrieval. The agent plans parallel searches, chooses what to read and writes the answer.
 
-This checkout uses the Atomic Field contract only. It is a breaking change from the published SDK. See the [integration guide](docs/integration-guide.md) before switching. For unmodified responses use the [You.com APIs](https://you.com/docs).
+**SDK 1.0.0 pairs with model 1.0.0.** The Atomic Field contract replaces the multi-query and continuation interfaces from 0.7.0. See the [migration guide](docs/integration-guide.md#migrate-an-existing-integration) before switching. For unmodified responses use the [You.com APIs](https://you.com/docs).
 
 [Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
 
@@ -24,7 +24,7 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 }
 ```
 
-The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/9b412dd00652fb7e350e1964292d5e1892350078). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
+The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/cf55a02332094c58b0984e410b7f364d67a3bbee). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
 
 Refresh tool registrations from `tools/list`. Expose only search and extraction for research. `you-calibrate` is optional and intended for offline evaluation.
 
@@ -80,7 +80,7 @@ See [Search Parameter Controls](docs/search-parameter-controls.md) for schema di
 
 ## Embed in a Rust application
 
-Use a path dependency for this unpublished checkout. The model remains **0.5.0**.
+For a local checkout next to your application, use a path dependency:
 
 ```toml
 [dependencies]
@@ -118,4 +118,8 @@ Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::proj
 - **Model and resources.** Set `S1_ARTIFACT_DIR` to preinstall the verified bundle. `REFLEX_S1_WORKERS` defaults to 4 concurrent compute stages; `REFLEX_S1_ACQUIRE_TIMEOUT_MS` defaults to 120000 ms of cumulative queue wait per call. Required inference queues or fails explicitly. Check `is_error`, telemetry and `_meta["you/usage"]` before retrying.
 - **Built-in caller defaults.** Supply `ExecuteContext.caller_model` or trusted MCP `_meta["you/adapter"]` for a [known caller](skills/you-calibrate/references/adapter-presets.md). The SDK applies its extraction preset automatically with the pinned model. No flag, token or fitting step is required. Unknown callers and `identity` use the shared model. To test a new correction for one caller, follow the [calibration contract](skills/you-calibrate/references/contract.md).
 
-[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search) · [Calibration contract](skills/you-calibrate/references/contract.md)
+## Evaluation
+
+On a 69-question assistant mix, standalone MCP scored 86.01% versus 86.86% for managed `web_auto`. The difference was inconclusive. Standalone scored lower on all three deep-research benchmarks. Across 159 unique questions it used 24.6% fewer caller input tokens and 19.5% fewer completion tokens, but median latency on the assistant mix increased from 4.10 to 5.53 seconds. These results compare complete agent systems using DeepSeek V4.1 Flash, not just the encoder. See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/cf55a02332094c58b0984e410b7f364d67a3bbee/README.md#evaluation-and-limitations) for methods and limitations.
+
+[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/cf55a02332094c58b0984e410b7f364d67a3bbee/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)

@@ -592,7 +592,7 @@ impl S1Engine {
             .unwrap_or_default();
         let cal = heads_meta["calibration"].clone();
         let cal_json_path = heads_dir.join("calibration.json");
-        let artifact_cal = crate::adapter::load_calibration(&std::fs::read(cal_json_path)?)?;
+        let artifact_cal = serde_json::from_slice(&std::fs::read(cal_json_path)?)?;
         let cons = cons_heads::ConsHeads::load(artifact_dir, d)?;
         let eng = Self {
             cons,
@@ -1000,7 +1000,7 @@ impl S1Engine {
             let model_name = obj
                 .get("model")
                 .and_then(|v| v.as_str())
-                .unwrap_or("reflex-search-0.5.0")
+                .unwrap_or(crate::weights::REFLEX_MODEL_ID)
                 .to_string();
             let pair = unwrap_state(obj.get("state").unwrap_or(&Value::Null));
             if !unique_pairs.contains(&pair) {

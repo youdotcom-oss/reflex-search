@@ -19,9 +19,9 @@ fn verifies_model_sha256_and_executes_extract_scoring_on_cpu() {
     let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
-    verify_artifact_dir(&art_dir).expect("SHA256 verification of v0.5.0 weights");
+    verify_artifact_dir(&art_dir).expect("SHA256 verification of v1.0.0 weights");
 
-    let engine = S1Engine::load(&art_dir).expect("load S1Engine v0.5.0");
+    let engine = S1Engine::load(&art_dir).expect("load S1Engine v1.0.0");
     // 4. ScoreHead extract relevance + lexical fallback
     let docs = vec![
         DocToScore {
@@ -56,7 +56,7 @@ fn exposes_unit_norm_encode_states_z() {
     let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&art_dir).expect("load S1Engine v0.5.0");
+    let engine = S1Engine::load(&art_dir).expect("load S1Engine v1.0.0");
     let zs = engine.encode_states_z(&[(
         "extracted_doc".to_string(),
         "Intent: Check NCT00974311\nSource: clinicaltrials.gov/study/NCT00974311".to_string(),

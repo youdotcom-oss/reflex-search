@@ -218,7 +218,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
         default_api_key: None,
         search_url: format!("{mock_base}/v1/search"),
         extract_url: format!("{mock_base}/v1/extract"),
-        client_info: "test-suite/0.5.0".to_string(),
+        client_info: "test-suite/1.0.0".to_string(),
         default_adapter_token: None,
         default_adapter_preset: None,
 
@@ -285,11 +285,11 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     drop(client);
     let _ = srv_task.await;
 
-    // 2. Authenticated server with live v0.5.0 S1Engine on CPU (or RRF fallback on cold CI)
+    // 2. Authenticated server with live v1.0.0 S1Engine on CPU (or RRF fallback on cold CI)
     let Some(art_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v0.5.0"));
+    let engine = Arc::new(S1Engine::load(&art_dir).expect("load S1 v1.0.0"));
     config.default_api_key = Some("ydc-test-key".to_string());
     let authed_srv = ReflexMcpServer {
         runtime: ReflexRuntime::with_engine(config, Some(engine)).unwrap(),
@@ -324,7 +324,7 @@ async fn serves_reflex_search_and_extract_over_rmcp_duplex_and_rejects_keyless_c
     let ev = sc["evidence"].as_array().expect("evidence array");
     assert!(ev.iter().any(|e| e["domain"] == json!("snb.ch")));
     let meta = search_res.meta.as_ref().expect("_meta");
-    assert_eq!(meta.0["you/reflex"]["schema_version"], json!("0.5.0"));
+    assert_eq!(meta.0["you/reflex"]["schema_version"], json!("1.0.0"));
     assert_eq!(meta.0["you/reflex"]["used_s1"], false);
     assert_eq!(meta.0["you/usage"]["sku"], json!("search"));
     assert_eq!(
@@ -696,7 +696,7 @@ async fn spawns_compiled_stdio_binary_and_executes_tools_over_stdin_stdout() {
     assert_ne!(res.is_error, Some(true));
     assert_eq!(
         res.meta.as_ref().unwrap().0["you/reflex"]["schema_version"],
-        json!("0.5.0")
+        json!("1.0.0")
     );
     assert_eq!(
         res.meta.as_ref().unwrap().0["you/reflex"]["used_s1"],

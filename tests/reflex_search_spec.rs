@@ -492,7 +492,7 @@ fn model_catalog_identity_and_active_routes() {
     };
     let eng = S1Engine::load(&dir).unwrap();
     let cal = eng.artifact_calibration();
-    assert_eq!(cal["version"], "0.5.0");
+    assert_eq!(cal["version"], "1.0.0");
     assert_eq!(
         cal["encoder_fingerprint"],
         reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT
@@ -500,7 +500,7 @@ fn model_catalog_identity_and_active_routes() {
     use reflex_search::adapter::*;
     let original: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("calibration.json")).unwrap()).unwrap();
-    assert_eq!(original["model_adapters"].as_object().unwrap().len(), 17);
+    assert_eq!(cal, &original, "the catalog must load without SDK overlays");
     assert_eq!(cal["model_adapters"].as_object().unwrap().len(), 20);
     for slug in [
         "deepseek-v4.1-flash-1214",
@@ -544,12 +544,13 @@ fn model_catalog_identity_and_active_routes() {
         let signed = route(Some(token));
         assert_eq!(signed.extract_relevance.unwrap().w.as_ref(), Some(w));
         assert!(route(Some("identity")).is_identity());
-        if let Some(old) = original["model_adapters"].get(slug) {
-            let token =
-                sign_reflex_adapter_token(&serde_json::from_value(old.clone()).unwrap(), "secret")
-                    .unwrap();
-            assert!(route(Some(&token)).extract_relevance.is_none());
-        }
+        let mut old: ReflexAdapterWirePayload =
+            serde_json::from_value(original["model_adapters"][slug].clone()).unwrap();
+        old.extract_relevance = None;
+        let token = sign_reflex_adapter_token(&old, "secret").unwrap();
+        let legacy = route(Some(&token));
+        assert_eq!(legacy.preset_slug, slug);
+        assert!(legacy.extract_relevance.is_none());
     }
     for slug in [
         "deepseek-v4-pro",
@@ -559,10 +560,9 @@ fn model_catalog_identity_and_active_routes() {
         "qwen4-max",
         "mercury-3",
     ] {
-        assert_eq!(
-            cal["model_adapters"][slug],
-            original["model_adapters"][slug]
-        );
+        let adapter = resolve_artifact_model_adapter(Some(cal), slug).unwrap();
+        assert_eq!(adapter.preset_slug, slug);
+        assert!(adapter.extract_relevance.is_none());
     }
     for slug in [
         "muse-ember-1.1",
@@ -822,7 +822,7 @@ fn empty_search_and_stale_cross_version_tokens_behave_safely() {
     let Some(model_dir) = cached_model_artifact_dir() else {
         return;
     };
-    let engine = S1Engine::load(&model_dir).expect("load v0.5.0");
+    let engine = S1Engine::load(&model_dir).expect("load v1.0.0");
     let plan = search_plan(
         Some(&engine),
         json!({
@@ -872,7 +872,7 @@ fn empty_search_and_stale_cross_version_tokens_behave_safely() {
             .is_none()
     );
 
-    // 3. Cross-version rxa1.* token (v0.4.1/v0.4.5 fingerprint) is rejected as stale=true on v0.5.0
+    // 3. Cross-version rxa1.* token (v0.4.1/v0.4.5 fingerprint) is rejected as stale=true on v1.0.0
     let stale_v045_wire = reflex_search::adapter::ReflexAdapterWirePayload {
         v: 1,
         encoder_fingerprint: "reflex-search-0.4.0:legacy".to_string(),
@@ -901,7 +901,7 @@ fn empty_search_and_stale_cross_version_tokens_behave_safely() {
     );
     assert!(
         resolved.stale,
-        "v0.4.5 token must be flagged stale on v0.5.0"
+        "v0.4.5 token must be flagged stale on v1.0.0"
     );
     assert!(!resolved.explicit);
     assert!(
@@ -911,7 +911,7 @@ fn empty_search_and_stale_cross_version_tokens_behave_safely() {
             .contains("Stale adapter fingerprint")
     );
 
-    // 4. Explicit "identity" preset & unknown models ("claude-sonnet-4-6") resolve cleanly to unshifted v0.5.0 identity
+    // 4. Explicit "identity" preset & unknown models ("claude-sonnet-4-6") resolve cleanly to unshifted v1.0.0 identity
     let explicit_id = reflex_search::adapter::resolve_inbound_reflex_adapter_with_artifact(
         Some(engine.artifact_calibration()),
         None,
@@ -960,7 +960,7 @@ fn model_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
         return;
     };
     reflex_search::weights::verify_artifact_dir(&model_dir)
-        .expect("intact v0.5.0 artifact must pass SHA-256 verification");
+        .expect("intact v1.0.0 artifact must pass SHA-256 verification");
 
     let tmp = std::env::temp_dir().join(format!("reflex_sha_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -982,7 +982,7 @@ fn model_artifact_sha256_verification_fails_closed_on_single_byte_corruption() {
     std::fs::write(tmp.join("heads.safetensors"), &bad_heads).unwrap();
 
     let err = reflex_search::weights::verify_artifact_dir(&tmp)
-        .expect_err("corrupted v0.5.0 heads.safetensors must fail SHA-256 verification");
+        .expect_err("corrupted v1.0.0 heads.safetensors must fail SHA-256 verification");
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(
         format!("{err:#}").contains("SHA256 mismatch"),
@@ -1150,7 +1150,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         search_url: format!("{base_url}/v1/search"),
         extract_url: format!("{base_url}/v1/extract"),
         default_api_key: Some("ydc-oss-key".to_string()),
-        client_info: "reflex-test/0.5.0".to_string(),
+        client_info: "reflex-test/1.0.0".to_string(),
         timeout_ms: 10_000,
         default_adapter_token: None,
         default_adapter_preset: None,
@@ -1217,7 +1217,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
         search_url: "https://invalid.example/unused".to_string(),
         extract_url: "https://invalid.example/unused".to_string(),
         default_api_key: None,
-        client_info: "ydc-grounded/0.5.0".to_string(),
+        client_info: "ydc-grounded/1.0.0".to_string(),
         timeout_ms: 10_000,
         default_adapter_token: None,
         default_adapter_preset: None,
@@ -1401,7 +1401,7 @@ async fn s1_admission_holds_only_compute_so_network_wait_does_not_degrade() {
     use tokio::net::TcpListener;
 
     let Some(art_dir) = cached_model_artifact_dir() else {
-        eprintln!("[skip] no cached v0.5.0 weights; admission test requires a loaded S1Engine");
+        eprintln!("[skip] no cached v1.0.0 weights; admission test requires a loaded S1Engine");
         return;
     };
 

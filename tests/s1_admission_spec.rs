@@ -1,7 +1,7 @@
 //! Mutation-tested S1 admission tests (v0.5.10 follow-up).
 //!
 //! Each test names the core behaviour it guards; deleting/stubbing the corresponding line in
-//! `src/runtime.rs` makes it fail. Requires cached v0.5.0 weights (skips otherwise, like the other
+//! `src/runtime.rs` makes it fail. Requires cached v1.0.0 weights (skips otherwise, like the other
 //! weight-gated integration tests).
 
 use reflex_search::runtime::{

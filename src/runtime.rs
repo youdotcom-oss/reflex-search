@@ -107,7 +107,7 @@ pub fn s1_env_warnings() -> Vec<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeConfig {
-    /// Local directory containing `youdotcom/reflex-search` (`v0.5.0`) weights.
+    /// Local directory containing `youdotcom/reflex-search` (`v1.0.0`) weights.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_dir: Option<PathBuf>,
     /// When true, skip model loading and use lexical extraction scoring.
@@ -489,8 +489,8 @@ impl ExecuteResponse {
     }
 }
 
-/// Ensures all 10 `youdotcom/reflex-search` (`v0.5.0`) artifact files exist in `target_dir`
-/// (or `~/.cache/youdotcom/reflex-search/v0.5.0`), streaming missing files from Hugging Face
+/// Ensures all 10 `youdotcom/reflex-search` (`v1.0.0`) artifact files exist in `target_dir`
+/// (or `~/.cache/youdotcom/reflex-search/v1.0.0`), streaming missing files from Hugging Face
 /// and verifying exact SHA-256 digests before atomic rename.
 pub async fn ensure_weights_in_dir(
     target_dir: Option<&Path>,
@@ -619,7 +619,7 @@ impl ReflexRuntime {
     }
 
     /// Builds a [`ReflexRuntime`] from `config`, loading `S1Engine` from `config.model_dir`
-    /// (or `~/.cache/youdotcom/reflex-search/v0.5.0`) when present on disk.
+    /// (or `~/.cache/youdotcom/reflex-search/v1.0.0`) when present on disk.
     pub fn new(config: RuntimeConfig) -> Result<Self> {
         let engine = if config.disable_s1 {
             None
@@ -679,7 +679,7 @@ impl ReflexRuntime {
         Self::new(RuntimeConfig::from_env())
     }
 
-    /// Builds a [`ReflexRuntime`] from `config`, automatically downloading `youdotcom/reflex-search` (`v0.5.0`)
+    /// Builds a [`ReflexRuntime`] from `config`, automatically downloading `youdotcom/reflex-search` (`v1.0.0`)
     /// weights from Hugging Face if not yet cached locally.
     pub async fn from_config_or_download(mut config: RuntimeConfig) -> Result<Self> {
         if !config.disable_s1 {
@@ -692,7 +692,7 @@ impl ReflexRuntime {
             .context("join S1Engine::load task")?
     }
 
-    /// Returns `true` when the in-process `S1Engine` (`v0.5.0`) is loaded.
+    /// Returns `true` when the in-process `S1Engine` (`v1.0.0`) is loaded.
     pub fn has_s1_engine(&self) -> bool {
         self.s1_engine.is_some()
     }

@@ -819,49 +819,6 @@ fn make_identity_wire(slug: &str, expected_fp: &str, kid: &str) -> ReflexAdapter
     }
 }
 
-// Augment the pinned calibration in memory only. Custom bundles and already signed
-// tokens must keep their own heads, even if they use the same caller slug.
-pub(crate) fn load_calibration(bytes: &[u8]) -> Result<serde_json::Value> {
-    use sha2::Digest;
-    let mut cal: serde_json::Value = serde_json::from_slice(bytes)?;
-    let digest = format!("{:x}", Sha256::digest(bytes));
-    if !crate::weights::REFLEX_FILES.contains(&("calibration.json", digest.as_str())) {
-        return Ok(cal);
-    }
-    #[derive(Deserialize)]
-    struct ExtractionHeads {
-        encoder_fingerprint: String,
-        heads: std::collections::BTreeMap<String, WireHeadShift>,
-    }
-    let overlay: ExtractionHeads = serde_json::from_str(include_str!("extraction.json"))?;
-    ensure!(
-        overlay.encoder_fingerprint == CURRENT_ENCODER_FINGERPRINT
-            && cal["encoder_fingerprint"] == CURRENT_ENCODER_FINGERPRINT,
-        "incompatible extraction heads"
-    );
-    let presets = cal["model_adapters"]
-        .as_object_mut()
-        .context("missing model adapters")?;
-    for (slug, head) in overlay.heads {
-        let entry = find_preset(&slug)
-            .filter(|p| p.slug == slug)
-            .context("unknown extraction caller")?;
-        let wire = presets
-            .entry(slug)
-            .or_insert_with(|| serde_json::json!(preset_to_wire(entry, "k1")));
-        ensure!(
-            wire["extract_relevance"].is_null(),
-            "conflicting extraction head"
-        );
-        wire["extract_relevance"] = serde_json::to_value(head)?;
-        ensure!(
-            parse_wire_payload_value(wire).is_some(),
-            "invalid extraction preset"
-        );
-    }
-    Ok(cal)
-}
-
 pub fn resolve_builtin_preset(slug_or_alias: &str) -> Option<VerifiedReflexAdapter> {
     let kid = resolve_adapter_active_kid();
     if slug_or_alias.trim().eq_ignore_ascii_case("identity") {

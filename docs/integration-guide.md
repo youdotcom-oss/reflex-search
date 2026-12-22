@@ -100,6 +100,10 @@ Discover supported settings at `tools/list` → `you-search` → `_meta["com.you
 
 ## Migrate an existing integration
 
+**Upgrading from SDK 0.7.0:** pair SDK 1.0.0 with model 1.0.0. If you set `S1_ARTIFACT_DIR`, use a separate directory for the new bundle so older processes keep their original calibration. The new `calibration.json` includes the ten extraction heads; do not apply a second correction. The encoder fingerprint and `rxa1` token format are unchanged.
+
+Register `you-search` and `you-extract` by their exact MCP names. Remove `sub_queries`, progression fields and calls to the C ABI `harness` operation. The host now tracks prior reads, chooses follow-up actions and enforces retention policy. Regenerate serialized plans rather than reusing old ones. Search and extraction report `you/reflex.schema_version` `1.0.0`; calibration still reports `d0-v1`.
+
 | Existing workflow | Reflex equivalent |
 | --- | --- |
 | Single search | Put the evidence goal in `intent` and the terms in `query`. |
@@ -109,7 +113,9 @@ Discover supported settings at `tools/list` → `you-search` → `_meta["com.you
 | Parse full document text from a tool response | Use `results[].markdown` for focused passages. Keep raw REST for complete document retrieval. |
 | Selecting pages | Read sources whose highlights leave important claims unresolved. |
 
-Replace registrations and refresh cached schemas. Update request builders and response parsers together. Test before moving traffic.
+Refresh cached schemas and replace request builders and response parsers together. For extraction, omit `formats` for Markdown or supply one or two distinct formats. `timeout` must be an integer from 2 to 100 seconds. A malformed option rejects the batch before any page is read.
+
+Only trusted host code should supply endpoint overrides, credentials or headers. Omit `auth` to use the runtime key. Blank credentials and invalid passthrough headers are errors; do not pass empty placeholders.
 
 ## Optional skills
 

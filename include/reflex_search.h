@@ -8,7 +8,7 @@
  *   - "extract"         — end-to-end `you-extract` (SSRF + PublicPageLru + cache/blend HTTP + BM25 + ScoreHead)
  *   - "execute"         — unified router for `"you-search"`, `"you-extract"`, and `"you-calibrate"`
  *   - "configure"       — update handle defaults (`search_url`, `extract_url`, `default_api_key`, `timeout_ms`)
- *   - "ensure_weights"  — stream & SHA-256-verify `youdotcom/reflex-search` (`v0.5.0`) weights from Hugging Face
+ *   - "ensure_weights"  — stream & SHA-256-verify `youdotcom/reflex-search` (`v1.0.0`) weights from Hugging Face
  *
  * Sans-I/O & metadata `op` strings (available even with `--no-default-features`):
  *   - "tool_contracts"  — project `you-search`, `you-extract`, & `you-calibrate` schemas (`mcp`, `open_ai_chat`, `open_responses`, `anthropic_messages`)

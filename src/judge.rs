@@ -643,7 +643,7 @@ pub fn score_extracted_docs_with_s1_adapted(
             qs.insert("state_z".to_string(), json!({ "type": "state_z" }));
         }
         batch_items.push(json!({
-            "model": "reflex-search-0.5.0",
+            "model": crate::weights::REFLEX_MODEL_ID,
             "state": {
                 "__s1_doc_kind": "extracted_doc",
                 "text": extraction_text(d),
@@ -770,5 +770,5 @@ pub fn derive_choice_from_relevance(
                 serde_json::json!({"type": "choice", "choice": best.0, "probabilities": probs, "confidence": best.1}),
             );
     }
-    serde_json::json!({"model": "reflex-search-0.5.0", "answers": answers, "usage": {"input_tokens": 0, "output_tokens": 0}})
+    serde_json::json!({"model": crate::weights::REFLEX_MODEL_ID, "answers": answers, "usage": {"input_tokens": 0, "output_tokens": 0}})
 }

@@ -38,7 +38,7 @@ This keeps the checkpoint and INT8 codes unchanged. The runtime expands one weig
 
 For CPU sizing, leave `RAYON_NUM_THREADS` unset to use Rayon's available parallelism and the encoder's size-dependent pools. Set a positive `RAYON_NUM_THREADS` to pin the pool size instead (not CPU affinity). In a pod, size the pool against the process CPU quota and affinity, not the node's total core count. If multiple server processes share the quota, allow for all of them. `SYSTEM_ONE_THREADS` is not a Reflex setting.
 
-At startup the server downloads missing [checkpoint files](https://huggingface.co/youdotcom/reflex-search) and verifies SHA-256 digests. The default directory is `~/.cache/youdotcom/reflex-search/v0.5.0`. Set `S1_ARTIFACT_DIR` for local weights or `REFLEX_DISABLE_S1=1` to explicitly select lexical extraction.
+At startup the server downloads missing [checkpoint files](https://huggingface.co/youdotcom/reflex-search) and verifies SHA-256 digests. The default directory is `~/.cache/youdotcom/reflex-search/v1.0.0`. Set `S1_ARTIFACT_DIR` for local weights or `REFLEX_DISABLE_S1=1` to explicitly select lexical extraction.
 
 ### Search and extraction
 

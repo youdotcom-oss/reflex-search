@@ -8,7 +8,7 @@ These defaults describe the bundled checkpoint, not a guarantee about every depl
 
 Keep signed tokens out of prompts, logs and reports. Verify `adapter_applied` and `adapter_stale` where available. Omission is not necessarily identity.
 
-**Compare one caller at a time.** Search selects whole passages without applying neural worth corrections. The SDK adds caller-specific extraction heads when it loads the pinned calibration. These heads adjust relevance scores and can move a document across its acceptance threshold. Explicit signed tokens keep their original parameters. Verify evidence and decisions separately from route labels.
+**Compare one caller at a time.** Search selects whole passages without applying neural worth corrections. The pinned model includes ten caller-specific extraction heads in `calibration.json`. These heads adjust relevance scores and can move a document across its acceptance threshold. Explicit signed tokens keep their original parameters. Verify evidence and decisions separately from route labels.
 
 For iterative tuning, keep identity and the current preset as separate controls. Change one setting at a time on that caller's discovery tasks. Freeze the candidate before evaluating on different questions. Keep the existing configuration if the gain doesn't transfer or another quality check regresses. Don't adopt an average winner across callers.
 

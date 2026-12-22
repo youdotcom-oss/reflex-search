@@ -1,5 +1,5 @@
 //! Sans-I/O checkpoint manifest, SHA-256 verification, and download planner
-//! for `youdotcom/reflex-search` (`v0.5.0`, Apache-2.0 weights on Hugging Face).
+//! for `youdotcom/reflex-search` (Apache-2.0 weights on Hugging Face).
 
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(target_arch = "aarch64")]
@@ -11,10 +11,12 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub(crate) const REFLEX_MODEL_ID: &str = "reflex-search-1.0.0";
+const MODEL_CACHE_VERSION: &str = "v1.0.0";
 pub const REFLEX_MODEL_REPO: &str = "youdotcom/reflex-search";
-pub const REFLEX_MODEL_REV: &str = "9b412dd00652fb7e350e1964292d5e1892350078";
+pub const REFLEX_MODEL_REV: &str = "cf55a02332094c58b0984e410b7f364d67a3bbee";
 
-/// Canonical 10-file `youdotcom/reflex-search` (`v0.5.0`) manifest and SHA-256 digests.
+/// Canonical 10-file `youdotcom/reflex-search` manifest and SHA-256 digests.
 pub const REFLEX_FILES: &[(&str, &str)] = &[
     (
         "model.safetensors",
@@ -38,7 +40,7 @@ pub const REFLEX_FILES: &[(&str, &str)] = &[
     ),
     (
         "calibration.json",
-        "eb392597ee52a7d3541501a913698b3525488e662535b5572db9c387c68b0725",
+        "2ac5cab83cefc4e733313eb701fd0c90678cd767c8dc720955b74dc6dfde09cc",
     ),
     (
         "cons.json",
@@ -78,7 +80,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String> {
     Ok(hex)
 }
 
-// Only the matching v0.5.0 inference export from examples/compact_int8.rs is accepted.
+// Only the matching inference export from examples/compact_int8.rs is accepted.
 const COMPACT_INT8_SHA256: &str =
     "e2562e8fa75c69880bd39c6751d606950ba6714d2a10d09a46f4961f9780890f";
 
@@ -109,7 +111,7 @@ pub fn default_artifact_cache_dir() -> PathBuf {
         return PathBuf::from(xdg)
             .join("youdotcom")
             .join("reflex-search")
-            .join("v0.5.0");
+            .join(MODEL_CACHE_VERSION);
     }
     if let Ok(home) = std::env::var("HOME")
         && !home.trim().is_empty()
@@ -118,12 +120,12 @@ pub fn default_artifact_cache_dir() -> PathBuf {
             .join(".cache")
             .join("youdotcom")
             .join("reflex-search")
-            .join("v0.5.0");
+            .join(MODEL_CACHE_VERSION);
     }
     std::env::temp_dir()
         .join("youdotcom")
         .join("reflex-search")
-        .join("v0.5.0")
+        .join(MODEL_CACHE_VERSION)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,7 +139,7 @@ pub struct PlannedArtifactDownload {
 }
 
 /// Sans-I/O planner returning the resolved artifact directory and any missing/mismatched files
-/// that a transport caller (`reqwest`, `fetch`, `urllib`) should download from Hugging Face (`v0.5.0`).
+/// that a transport caller (`reqwest`, `fetch`, `urllib`) should download from Hugging Face.
 pub fn plan_artifact_downloads(
     explicit_dir: Option<PathBuf>,
 ) -> Result<(PathBuf, Vec<PlannedArtifactDownload>)> {

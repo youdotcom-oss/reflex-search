@@ -90,6 +90,8 @@ fn calibration_advertises_only_model_cases_and_nullable_output() {
 
 #[test]
 fn download_plan_contains_the_complete_model_bundle() {
+    let dir = reflex_search::weights::default_artifact_cache_dir();
+    assert!(dir.ends_with("youdotcom/reflex-search/v1.0.0"));
     let mut names = reflex_search::weights::REFLEX_FILES
         .iter()
         .map(|x| x.0)

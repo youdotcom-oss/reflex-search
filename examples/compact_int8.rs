@@ -27,7 +27,7 @@ fn convert(source: &Path, dest: &Path) -> Result<()> {
     let source_digest = format!("{:x}", Sha256::digest(&bytes));
     ensure!(
         REFLEX_FILES.contains(&("model.safetensors", source_digest.as_str())),
-        "expected original v0.5.0 checkpoint"
+        "expected original v1.0.0 checkpoint"
     );
     let end = 8 + u64::from_le_bytes(bytes[..8].try_into()?) as usize;
     let mut header: serde_json::Value = serde_json::from_slice(&bytes[8..end])?;

@@ -468,7 +468,7 @@ pub fn search_reduce(
         merge_billed_usage(std::slice::from_ref(&response.billed)),
     );
     let meta = json!({"you/usage":usage,"you/reflex":{
-        "schema_version":"0.5.0","atomic":"field","queries_proposed":1,"queries_accepted":1,
+        "schema_version":"1.0.0","atomic":"field","queries_proposed":1,"queries_accepted":1,
         "queries_relaxed":usize::from(response.used_relaxed_retry),"search_calls":response.calls_made.max(1),
         "evidence_returned":output.evidence.len(),"filtered_returns":indices.len()+knowledge.len()-output.evidence.len(),
         "used_s1":false,"s1_backend":"none","s1_latency_ms":0
@@ -1118,7 +1118,7 @@ fn extract_reduce_impl(
     );
 
     let mut reflex_meta = Map::new();
-    reflex_meta.insert("schema_version".to_string(), json!("0.5.0"));
+    reflex_meta.insert("schema_version".to_string(), json!("1.0.0"));
     reflex_meta.insert(
         "documents_requested".to_string(),
         json!(structured.documents_requested),

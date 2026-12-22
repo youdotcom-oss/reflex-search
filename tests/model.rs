@@ -4,6 +4,25 @@ use reflex_search::{
     s1_engine::{S1Engine, reset_s1_stage_stats, take_s1_stage_stats},
 };
 use serde_json::json;
+
+#[test]
+fn derived_and_neural_answers_identify_the_same_checkpoint() {
+    let input = json!({"state":"Find the annual total", "questions":{"source":{
+        "type":"choice", "criteria":{"a":"Annual report", "b":"Weekly forecast"}
+    }}});
+    let derived = reflex_search::judge::derive_choice_from_relevance(
+        &input,
+        &[("a".into(), 4.0), ("b".into(), 0.0)].into(),
+    );
+    assert_eq!(derived["answers"]["source"]["choice"], "a");
+    assert_eq!(derived["model"], "reflex-search-1.0.0");
+    if let Some(path) = std::env::var_os("S1_ARTIFACT_DIR") {
+        let engine = S1Engine::load(std::path::Path::new(&path)).unwrap();
+        let answers = engine.decide_batch_items(&[input]).unwrap();
+        assert_eq!(answers[0]["model"], derived["model"]);
+    }
+}
+
 #[test]
 fn rejects_a_mixed_bundle_at_load_time() {
     let Some(path) = std::env::var_os("S1_ARTIFACT_DIR") else {
@@ -15,11 +34,11 @@ fn rejects_a_mixed_bundle_at_load_time() {
         if name == "calibration.json" {
             std::fs::write(dir.join(name), br#"{"version":"0.4.7"}"#).unwrap();
         } else {
-            std::fs::hard_link(
-                std::fs::canonicalize(std::path::Path::new(&path).join(name)).unwrap(),
-                dir.join(name),
-            )
-            .unwrap();
+            let source = std::fs::canonicalize(std::path::Path::new(&path).join(name)).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(source, dir.join(name)).unwrap();
+            #[cfg(not(unix))]
+            std::fs::copy(source, dir.join(name)).unwrap();
         }
     }
     let err = S1Engine::load(&dir).err().expect("mixed model must fail");
