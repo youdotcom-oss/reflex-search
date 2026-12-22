@@ -225,10 +225,10 @@ pub struct FanoutSearchOutput {
     pub intent: String,
     /// Licensed knowledge and web sources in upstream order.
     pub evidence: Vec<UnifiedEvidenceItem>,
-    /// Slug of the verified per-model or `(driver+harness)` adapter applied on this call, when active.
+    /// Selected built-in slug or `custom` when a user-supplied correction was selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_applied: Option<String>,
-    /// True when the supplied `rxa1.*` adapter token had a rotated `kid` or `encoder_fingerprint` and fell back to universal base heads.
+    /// True when an incompatible adapter was ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_stale: Option<bool>,
     /// Non-fatal validation and passage selection warnings.
@@ -372,10 +372,10 @@ pub struct FanoutExtractOutput {
     pub documents_requested: usize,
     /// Count of extracted documents with `meets_intent === true`.
     pub documents_meeting_intent: usize,
-    /// Slug of the verified per-model or `(driver+harness)` adapter applied on this call, when active.
+    /// Selected built-in slug or `custom` when a user-supplied correction was selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_applied: Option<String>,
-    /// True when the supplied `rxa1.*` adapter token was stale and fell back to universal base heads.
+    /// True when an incompatible adapter was ignored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_stale: Option<bool>,
     /// Per-URL extracted windows, `intent_match_score`, `meets_intent`, and recovery `hint` items.
@@ -445,7 +445,6 @@ pub struct CalibrateOutput {
     pub target: String,
     pub graduated: bool,
     pub encoder_fingerprint: String,
-    pub kid: String,
     pub cases: usize,
     pub groups: usize,
     pub adapter_token: Option<String>,

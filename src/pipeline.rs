@@ -1,10 +1,7 @@
 //! Sans-I/O execution pipeline (`search_plan`/`search_reduce`, `extract_plan`/`extract_reduce`, `calibrate`)
 //! shared across Rust `stdio` MCP, Bun HTTP MCP (`/mcp/reflex`), and Python `ydc_grounded_inference` (`web_auto`).
 
-use crate::adapter::{
-    resolve_adapter_active_kid, resolve_adapter_hmac_secret,
-    resolve_inbound_reflex_adapter_with_artifact,
-};
+use crate::adapter::{ResolvedInboundAdapter, resolve_adapter};
 use crate::bm25::{compute_batch_extract_window_budget, select_bm25_window_with_override};
 use crate::judge::{
     DocToScore, build_extract_recovery_hint_with_floor, score_extracted_docs_with_s1_adapted,
@@ -217,6 +214,18 @@ fn artifact_calibration_for<'a>(
         .or_else(|| engine.map(S1Engine::artifact_calibration))
 }
 
+impl PlanContext {
+    pub(crate) fn resolve_adapter(&self, engine: Option<&S1Engine>) -> ResolvedInboundAdapter {
+        resolve_adapter(
+            artifact_calibration_for(self.artifact_cal.as_ref(), engine),
+            self.caller_model.as_deref(),
+            self.adapter_token.as_deref(),
+            self.adapter_preset.as_deref(),
+            self.meta_adapter.as_deref(),
+        )
+    }
+}
+
 fn branch_hash(prep: &crate::search::PreparedSubQuery) -> String {
     let mut body = prep.body.clone();
     body["query"] = Value::String(prep.query.to_ascii_lowercase());
@@ -259,17 +268,7 @@ pub fn search_plan(
         return SearchPlanOutcome::BudgetExhausted;
     }
 
-    let secret = resolve_adapter_hmac_secret();
-    let active_kid = resolve_adapter_active_kid();
-    let resolved_adapter = resolve_inbound_reflex_adapter_with_artifact(
-        artifact_calibration_for(ctx.artifact_cal.as_ref(), engine),
-        ctx.caller_model.as_deref(),
-        ctx.adapter_token.as_deref(),
-        ctx.adapter_preset.as_deref(),
-        ctx.meta_adapter.as_deref(),
-        &secret,
-        &active_kid,
-    );
+    let resolved_adapter = ctx.resolve_adapter(engine);
     let adapter_applied = if resolved_adapter.explicit {
         resolved_adapter.adapter.map(|a| a.preset_slug.clone())
     } else {
@@ -619,17 +618,7 @@ pub fn extract_plan(
         }
     }
 
-    let secret = resolve_adapter_hmac_secret();
-    let active_kid = resolve_adapter_active_kid();
-    let resolved_adapter = resolve_inbound_reflex_adapter_with_artifact(
-        artifact_calibration_for(ctx.artifact_cal.as_ref(), engine),
-        ctx.caller_model.as_deref(),
-        ctx.adapter_token.as_deref(),
-        ctx.adapter_preset.as_deref(),
-        ctx.meta_adapter.as_deref(),
-        &secret,
-        &active_kid,
-    );
+    let resolved_adapter = ctx.resolve_adapter(engine);
     let secondary_peak_override = resolved_adapter
         .adapter
         .as_ref()
@@ -839,17 +828,7 @@ fn extract_reduce_impl(
         Option<Arc<crate::evidence::Index>>,
     ),
 ) -> ToolWireResponse {
-    let secret = resolve_adapter_hmac_secret();
-    let active_kid = resolve_adapter_active_kid();
-    let resolved_adapter = resolve_inbound_reflex_adapter_with_artifact(
-        artifact_calibration_for(state.context.artifact_cal.as_ref(), engine),
-        state.context.caller_model.as_deref(),
-        state.context.adapter_token.as_deref(),
-        state.context.adapter_preset.as_deref(),
-        state.context.meta_adapter.as_deref(),
-        &secret,
-        &active_kid,
-    );
+    let resolved_adapter = state.context.resolve_adapter(engine);
     let active_adapter = resolved_adapter.adapter;
     let secondary_peak_override = active_adapter
         .as_ref()

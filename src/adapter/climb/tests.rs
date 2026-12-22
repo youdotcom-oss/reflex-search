@@ -40,17 +40,30 @@ fn validation_can_veto_but_never_pick_the_head() {
     let rules = vec![rule(); 100];
     let mut held: Vec<_> = panel("held").into_iter().map(|x| (x, rule())).collect();
     let run = |data: &[(Case, ExtractionRule)]| {
-        select("reader", &json!({}), 0.46, "k1", &fit, &rules, data).unwrap()
+        select("reader", &json!({}), 0.46, &fit, &rules, data).unwrap()
     };
     let (report, wire) = run(&held);
     let wire = wire.unwrap_or_else(|| panic!("{report}"));
     assert_eq!(report["validation"]["candidate"]["correct"], 100);
     assert_eq!(report["validation"]["identity"]["correct"], 98);
-    let token = sign_reflex_adapter_token(&wire, "test").unwrap();
+    let token = portable::encode(wire.clone()).unwrap();
     assert!(token.len() < 4096);
-    let VerifyAdapterOutcome::Ok(ad) = verify_reflex_adapter_token(&token, "test", "k1") else {
-        panic!()
-    };
+    let route = resolve_adapter(None, None, None, None, Some(&token));
+    assert!(route.explicit && route.warning.is_none());
+    let ad = route.adapter.unwrap();
+    let expected = parse_wire_payload(wire.clone()).unwrap();
+    assert_eq!(
+        ad.policy.doc_meets_intent_floor,
+        expected.policy.doc_meets_intent_floor
+    );
+    assert_eq!(
+        ad.extract_relevance.as_ref().unwrap().w,
+        expected.extract_relevance.as_ref().unwrap().w
+    );
+    assert_eq!(
+        ad.extract_relevance.as_ref().unwrap().temp_scale,
+        expected.extract_relevance.as_ref().unwrap().temp_scale
+    );
     let head = ad.extract_relevance.as_ref().unwrap();
     assert_eq!(head.delta_b, 0.);
     assert!(apply_adapter_prob_shift(0.5, Some(&held[1].0.z), Some(head), Some(&ad)) < 0.46);
@@ -65,7 +78,7 @@ fn validation_can_veto_but_never_pick_the_head() {
     assert_eq!(rejected["discovery"], report["discovery"]);
     assert_eq!(rejected["status"], "validation_rejected");
     let cal = json!({"model_adapters":{"reader":wire}});
-    let (same, none) = select("reader", &cal, 0.46, "k1", &fit, &rules, &[]).unwrap();
+    let (same, none) = select("reader", &cal, 0.46, &fit, &rules, &[]).unwrap();
     assert_eq!(same["discovery"]["incumbent"]["correct"], 100);
     assert_eq!(same["status"], "no_discovery_gain");
     assert!(none.is_none());

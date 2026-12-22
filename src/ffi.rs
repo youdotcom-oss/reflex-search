@@ -8,11 +8,7 @@
 //! - `reflex_search_buf_free`
 //! - `reflex_search_free`
 
-use crate::adapter::{
-    list_reflex_adapter_resources, read_reflex_adapter_resource_with_artifact,
-    resolve_adapter_active_kid, resolve_adapter_hmac_secret,
-    resolve_inbound_reflex_adapter_with_artifact,
-};
+use crate::adapter::{list_reflex_adapter_resources, read_reflex_adapter_resource_with_artifact};
 use crate::bm25::select_bm25_window_with_override;
 use crate::page_cache::PublicPageLru;
 use crate::pipeline::{
@@ -352,14 +348,11 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
                 .get("uri")
                 .and_then(Value::as_str)
                 .unwrap_or("reflex://adapters/catalog");
-            let secret = resolve_adapter_hmac_secret();
-            let kid = resolve_adapter_active_kid();
             let art_cal = handle
                 .and_then(|h| h.engine.as_deref())
                 .map(S1Engine::artifact_calibration);
-            let (canon_uri, mime, body) =
-                read_reflex_adapter_resource_with_artifact(art_cal, uri, &secret, &kid)
-                    .with_context(|| format!("unknown adapter resource '{uri}'"))?;
+            let (canon_uri, mime, body) = read_reflex_adapter_resource_with_artifact(art_cal, uri)
+                .with_context(|| format!("unknown adapter resource '{uri}'"))?;
             let parsed_body: Value = serde_json::from_str(&body).unwrap_or(Value::String(body));
             Ok(json!({
                 "uri": canon_uri,
@@ -370,20 +363,7 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
         "resolve_adapter" => {
             let ctx: PlanContext =
                 serde_json::from_slice(req_bytes).context("invalid resolve_adapter JSON")?;
-            let secret = resolve_adapter_hmac_secret();
-            let kid = resolve_adapter_active_kid();
-            let art_cal = handle
-                .and_then(|h| h.engine.as_deref())
-                .map(S1Engine::artifact_calibration);
-            let res = resolve_inbound_reflex_adapter_with_artifact(
-                art_cal,
-                ctx.caller_model.as_deref(),
-                ctx.adapter_token.as_deref(),
-                ctx.adapter_preset.as_deref(),
-                ctx.meta_adapter.as_deref(),
-                &secret,
-                &kid,
-            );
+            let res = ctx.resolve_adapter(handle.and_then(|h| h.engine.as_deref()));
             Ok(json!({
                 "explicit": res.explicit,
                 "stale": res.stale,

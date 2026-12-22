@@ -33,6 +33,28 @@ jobs:
       - name: Check tests from packaged source
         run: |
           cargo package --locked -p youdotcom-reflex-search
-          cd target/package/youdotcom-reflex-search-*/
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "youdotcom-reflex-search") | .version')
+          cd "target/package/youdotcom-reflex-search-$version"
           cargo check --locked --tests
           cargo check --locked --tests --features test-hooks
+
+  model-tests:
+    name: Test with pinned Reflex Search checkpoint
+    runs-on: macos-15
+    env:
+      S1_ARTIFACT_DIR: ${{ github.workspace }}/.reflex-model
+      REFLEX_SKIP_WEIGHT_TESTS: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.S1_ARTIFACT_DIR }}
+          key: reflex-model-${{ hashFiles('src/weights.rs') }}
+      - name: Download and verify the pinned checkpoint
+        run: cargo run --locked --release --features apple-accelerate --example download_weights
+      - name: Run model-backed tests
+        run: |
+          test -s "$S1_ARTIFACT_DIR/model.safetensors"
+          cargo test --locked --release --features apple-accelerate,test-hooks --test model --test reflex_search_spec -- --test-threads=1

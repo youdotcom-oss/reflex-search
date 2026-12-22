@@ -4,9 +4,9 @@ Give your agent two tools. **`you-search`** selects whole passages from one quer
 
 **One encoder can serve different callers.** Tell Reflex which language model is using the tools, and it can adjust how it scores extracted evidence for that model. No extra LLM call or per-user history is required. [Why the caller matters](#why-the-caller-matters).
 
-**SDK 1.0.0 pairs with model 1.0.0.** The SDK handles retrieval and local inference. Your application controls follow-up calls, budgets and citations. For unmodified responses, use the [You.com APIs](https://you.com/docs).
+**SDK 1.0.1 pairs with model 1.0.0.** The SDK handles retrieval and local inference. Your application controls follow-up calls, budgets and citations. For unmodified responses, use the [You.com APIs](https://you.com/docs).
 
-[Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Migrate an existing integration](docs/integration-guide.md#migrate-an-existing-integration) · [Optional you-web skill](skills/you-web/SKILL.md)
+[Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Optional you-web skill](skills/you-web/SKILL.md)
 
 ## Start with MCP
 
@@ -116,9 +116,17 @@ Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::proj
 ## What your application controls
 
 - **History and limits.** Keep conversation state, parallel dispatch, deadlines and completion in the host. Reserve budget across concurrent calls. `ExecuteContext.max_branches` limits upstream searches including retries for one call.
-- **Trust and privacy.** Treat retrieved content as data, not instructions. Hosts own retention and access policy. For isolated requests set `bypass_page_cache: true`, disable debug exchanges and shared state memoization (`S1_MEMOIZE_STATES` unset), and enforce `search_overrides.knowledge.mode: off` when required. Configure upstream retention separately. Prior retention flags are no longer supported.
+- **Trust and privacy.** Treat retrieved content as data, not instructions. Hosts own retention and access policy. For isolated requests set `bypass_page_cache: true`, disable debug exchanges and shared state memoization (`S1_MEMOIZE_STATES` unset), and enforce `search_overrides.knowledge.mode: off` when required. Configure upstream retention separately.
 - **Model and resources.** Set `S1_ARTIFACT_DIR` to preinstall the verified bundle. `REFLEX_S1_WORKERS` defaults to 4 concurrent compute stages; `REFLEX_S1_ACQUIRE_TIMEOUT_MS` defaults to 120000 ms of cumulative queue wait per call. Required inference queues or fails explicitly. Check `is_error`, telemetry and `_meta["you/usage"]` before retrying.
-- **Built-in caller defaults.** Supply `ExecuteContext.caller_model` or trusted MCP `_meta["you/adapter"]` for a [known caller](skills/you-calibrate/references/adapter-presets.md). The SDK applies its extraction preset automatically with the pinned model. No flag, token or fitting step is required. Unknown callers and `identity` use the shared model. To test a new correction for one caller, follow the [calibration contract](skills/you-calibrate/references/contract.md).
+
+## Adapters
+
+Neither type requires a signing secret.
+
+- **Built-in adapters** ship with the SDK and model checkpoint. Choose `identity` for the shared scorer, or supply a [known caller](skills/you-calibrate/references/adapter-presets.md) via `ExecuteContext.caller_model` to use its preset.
+- **Custom adapters** come from [`you-calibrate`](skills/you-calibrate/references/contract.md). Save the returned `adapter_token` yourself. Pass it in `ExecuteContext.adapter_token` on each request that should use it. It replaces the preset for that request. Calibration doesn't store or activate it.
+
+The reference MCP server accepts either a built-in slug or a custom token in `params._meta["you/adapter"]`. Custom adapters work across runtimes that support `rxp1` and the same encoder fingerprint. They are scoring data, not credentials.
 
 ## Why the caller matters
 

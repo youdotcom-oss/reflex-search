@@ -6,7 +6,7 @@
 - **Reference stdio:** Check `tools/list` for `you-calibrate`, `caller_model` and the case `split` field. The server requires a configured You.com API key and loaded weights.
 - **Remote MCP:** Check operator authorization, supported schemas, retention and adapter transport. Sending a case transmits its contents to that server. A published skill doesn't imply the fitting tool is enabled.
 
-Use a trusted host that keeps the response private. Tool results can contain signed tokens. If the client forwards them to an agent or logs them, stop at diagnosis. Never submit credentials, raw traces, customer data without authorization, evaluation-only material or unverifiable labels.
+Use a trusted host that keeps the response private. Tool results can contain private custom adapters. If the client forwards them to an agent or logs them, stop at diagnosis. Never submit credentials, raw traces, customer data without authorization, evaluation-only material or unverifiable labels.
 
 ## Caller-specific extraction
 
@@ -36,7 +36,9 @@ Shape example only; these two illustrative cases cannot graduate:
 - Five grouped discovery folds compare decoded INT8 candidates to identity and the exact caller's loaded preset (identity for unrecognized callers). The fitter tries a zero-intercept directional residual, a within-group contrast on 32 selected dimensions, temperature and document floor. `discovery.path` rows give those four settings in order. Selection uses discovery only. It is not a replay of the offline training campaign.
 - For both discovery and independent validation, require at least **one percentage point** more correct document decisions than each control. No fewer true positives or true negatives, no worse Brier score, and no more than three percentage points of acceptance drift from identity. These are sample checks, not significance tests. A validation failure is a veto, not permission to tune on those cases.
 
-Check errors first, then `structuredContent` (SDK `structured_content`). `schema_version` is `d0-v1`. Inspect `cv_report.status`, split counts, discovery and validation metrics when available. Missing evidence or a failed gate gives `graduated: false` and a null token. A passing token is under 4 KiB and bound to the encoder fingerprint and signing key. The host must protect it and route it only for the intended caller. No default is changed. Confirm answer quality separately using the [evaluation template](eval-and-grader-template.md).
+Check errors first, then `structuredContent` (SDK `structured_content`). The `encoder_fingerprint` identifies the encoder used by the [Reflex Search model](https://huggingface.co/youdotcom/reflex-search). Inspect `cv_report.status`, split counts, discovery and validation metrics when available. Missing evidence or a failed gate gives `graduated: false` and a null token. A passing `adapter_token` is a custom adapter under 4 KiB. Save it on the client and pass it unchanged in `ExecuteContext.adapter_token` or MCP `params._meta["you/adapter"]` for each intended request. The SDK does not bind it to an account, store it or activate it automatically.
+
+A compatible runtime understands `rxp1` and uses the same encoder fingerprint. It needs no signing secret. It checks the vector dimensions, scaling and allowed scoring parameters. The token is neither encrypted nor proof of who produced it or whether validation passed. Treat it as private, untrusted scoring data. Check for `adapter_applied: "custom"`; invalid or stale inputs yield a warning and base behavior. Confirm answer quality separately using the [evaluation template](eval-and-grader-template.md).
 
 ## Single-head compatibility
 

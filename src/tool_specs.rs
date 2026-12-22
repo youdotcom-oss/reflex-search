@@ -31,7 +31,7 @@ Query tips:
 - Use `query` for the search terms and `intent` for the specific evidence this search should find in support of the broader objective.
 - For independent facts, entities, or comparisons, issue complementary search calls in parallel within the same turn."#;
 pub const YOU_EXTRACT_DESCRIPTION: &str = "Extract focused passages from known webpages or PDFs. Use when you already have a URL and need more than a search highlight. Supply 1–6 URLs together in `requests`, each with a focused `document_intent`.";
-pub const YOU_CALIBRATE_DESCRIPTION: &str = "Trusted host only: fit a signed correction from grouped labels, not raw traces. For Atomic extraction, supply caller_model, target extract_relevance and separate fit and validation groups from one caller. Compares document decisions against identity and the current preset, not final answers. No automatic activation. Protect the returned token. See skill://you-calibrate/references/contract.md.";
+pub const YOU_CALIBRATE_DESCRIPTION: &str = "Trusted host only: fit a portable custom adapter from grouped labels, not raw traces. For Atomic extraction, supply caller_model, target extract_relevance and separate fit and validation groups from one caller. Compares document decisions against identity and the current preset, not final answers. No automatic activation. Protect the returned token. See skill://you-calibrate/references/contract.md.";
 
 /// Wire projection format for tool definitions exported by `reflex-search`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,11 +253,11 @@ pub fn canonical_calibrate_contract() -> CanonicalToolContract {
                     "doc_kind":{"description":"Use search_hit for worth or extracted_doc for relevance.","type":"string","enum":["search_hit","extracted_doc"]},
                     "text":{"description":"Serialized finalist context and candidate_id or the exact displayed DocToScore.","type":"string","minLength":1,"maxLength":131072},"outcome":{"description":"Directly verified outcome for this target.","type":"boolean"},
                     "group_id":{"description":"Common task root kept together during cross-validation.","type":"string","minLength":1},"weight":{"description":"Optional relative importance.","type":"number","minimum":0.1,"maximum":5}}}}}}),
-        output_schema: json!({"type":"object","required":["schema_version","graduated","encoder_fingerprint","target","cases","groups","adapter_token","byte_length","cv_report","kid"],
+        output_schema: json!({"type":"object","required":["schema_version","graduated","encoder_fingerprint","target","cases","groups","adapter_token","byte_length","cv_report"],
                 "properties":{"schema_version":{"description":"Version of the calibration response.","const":"d0-v1"},"graduated":{"description":"Whether the correction passed the grouped validation gates.","type":"boolean"},
-                "encoder_fingerprint":{"description":"Checkpoint identity binding the correction.","type":"string"},"target":{"description":"Supervised decision head.","type":"string"},"kid":{"description":"Signing key identifier.","type":"string"},
-                "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"integer"},"groups":{"description":"Distinct task groups.","type":"integer"},"adapter_token":{"description":"Signed correction, null when not graduated.","type":["string","null"]},
-                "byte_length":{"description":"Signed token length, otherwise null.","type":["integer","null"]},"cv_report":{"description":"Grouped diagnostics. With caller_model, includes control comparisons and independent validation status. May be null for insufficient legacy cases.","type":["object","null"]}}}),
+                "encoder_fingerprint":{"description":"Checkpoint identity binding the correction.","type":"string"},"target":{"description":"Supervised decision head.","type":"string"},
+                "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"integer"},"groups":{"description":"Distinct task groups.","type":"integer"},"adapter_token":{"description":"Custom adapter for compatible runtimes, null when not graduated. No signing secret or automatic activation.","type":["string","null"]},
+                "byte_length":{"description":"Custom adapter length in bytes, otherwise null.","type":["integer","null"]},"cv_report":{"description":"Grouped diagnostics. With caller_model, includes control comparisons and independent validation status. May be null for insufficient legacy cases.","type":["object","null"]}}}),
         read_only_hint: true,
         destructive_hint: false,
         open_world_hint: false,

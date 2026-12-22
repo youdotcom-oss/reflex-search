@@ -5,12 +5,14 @@ Thin, self-contained Rust Model Context Protocol (`stdio`) reference server buil
 Serves:
 - **`you-search`** — send `query` and `intent`. Discover trusted search overrides under `tools/list` → `_meta["com.you.com/search"]`.
 - **`you-extract`** — submit `requests` with a URL and `document_intent` per page or PDF. Use the returned passages and URLs for attribution. See the [request examples](../../README.md#search-then-read-only-if-needed).
-- **`you-calibrate`** — stateless `< 4 KB` `int8` `rxa1.*` System-1 adapter calibration
-- **`reflex://adapters/*`** — pre-calibrated model adapter catalog & signed tokens
+- **`you-calibrate`** — returns a user-held custom adapter when calibration passes
+- **`reflex://adapters/*`** — lists built-in adapters, including `identity` and caller presets
+
+Supply a built-in slug or the returned custom `adapter_token` in `params._meta["you/adapter"]` for that call. No adapter signing secret is required. The server's API authentication is separate.
 - **`skill://you-web/SKILL.md`** — optional [research and citation guidance](../../skills/you-web/SKILL.md) for agents
 - **`skill://you-calibrate/*`** — optional [calibration skill](../../skills/you-calibrate/SKILL.md) and supporting files
 
-Both skills are discoverable through the SEP-2640 MCP Skills Extension (`io.modelcontextprotocol/skills`) and readable as resources. They are not injected into prompts. See the [integration guide](../../docs/integration-guide.md) for SDK and remote MCP migration.
+Both skills are discoverable through the SEP-2640 MCP Skills Extension (`io.modelcontextprotocol/skills`) and readable as resources. They are not injected into prompts. See the [integration guide](../../docs/integration-guide.md) for SDK and remote MCP setup.
 
 ---
 
@@ -63,8 +65,7 @@ Compatible reads of one document within a single batch share a fetch, but keep s
 
 Optional environment variables:
 - `REFLEX_ADAPTER_PRESET`: model slug (e.g., `"glm-5.4"`, `"qwen3.8-flash"`, `"identity"`)
-- `REFLEX_ADAPTER`: signed `rxa1.*` adapter token from `you-calibrate`
-- `REFLEX_ADAPTER_HMAC_SECRET`: private HMAC key for production multi-tenant deployments
+- `REFLEX_ADAPTER`: optional host-wide adapter override. Leave unset for request-scoped selection.
 
 - `S1_ARTIFACT_DIR`: custom path to a `youdotcom/reflex-search` checkpoint directory
 

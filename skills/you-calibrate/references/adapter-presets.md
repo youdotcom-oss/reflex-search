@@ -2,13 +2,13 @@
 
 These defaults describe the bundled checkpoint, not a guarantee about every deployment. Use the model that consumes the evidence, not the grading model.
 
-- **Embedded SDK:** The host supplies `ExecuteContext.caller_model` for built-in selection. A separately authorized signed correction belongs in `ExecuteContext.adapter_token`.
+- **Embedded SDK:** The host supplies `ExecuteContext.caller_model` for built-in selection. A user-supplied custom adapter belongs in `ExecuteContext.adapter_token`.
 - **Reference stdio:** The host can set `params._meta["you/adapter"]` on search and extraction. This is trusted request metadata, not a model argument.
 - **Remote MCP:** Check the service's documented controls. The server may resolve the caller itself, restrict metadata or expose no selection control. Don't assume a generic MCP client can set a preset. Ask the operator for the effective route if needed.
 
-Keep signed tokens out of prompts, logs and reports. Verify `adapter_applied` and `adapter_stale` where available. Omission is not necessarily identity.
+Keep custom adapters out of prompts, logs and reports. Verify `adapter_applied` and `adapter_stale` where available. Omission is not necessarily identity.
 
-**Compare one caller at a time.** Search selects whole passages without applying neural worth corrections. The pinned model includes ten caller-specific extraction heads in `calibration.json`. These heads adjust relevance scores and can move a document across its acceptance threshold. Explicit signed tokens keep their original parameters. Verify evidence and decisions separately from route labels.
+**Compare one caller at a time.** Search selects whole passages without applying neural worth corrections. The pinned model includes ten caller-specific extraction heads in `calibration.json`. These heads adjust relevance scores and can move a document across its acceptance threshold. Custom adapters replace the selected preset for the request and require no signing secret. Verify evidence and decisions separately from route labels.
 
 For iterative tuning, keep identity and the current preset as separate controls. Change one setting at a time on that caller's discovery tasks. Freeze the candidate before evaluating on different questions. Keep the existing configuration if the gain doesn't transfer or another quality check regresses. Don't adopt an average winner across callers.
 

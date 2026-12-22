@@ -2,7 +2,7 @@
 
 Search once per query. The agent chooses which searches can run together and which sources need a closer read. Your application controls access, conversation history, spending and deadlines.
 
-**Already using You.com, Exa or Tavily?** [Start with migration](#migrate-an-existing-integration). If you need complete documents for ingestion rather than selected passages for an answer, use the [Extract API](https://you.com/docs/api-reference/extract).
+If you need complete documents for ingestion rather than selected passages for an answer, use the [Extract API](https://you.com/docs/api-reference/extract).
 
 ## Choose how to connect
 
@@ -98,22 +98,9 @@ Pro adds people and company lists when available. Read `data.rows`, `data.total_
 
 Discover supported settings at `tools/list` → `you-search` → `_meta["com.you.com/search"].schema`. Embedded hosts use `context.search_overrides`. Trusted `X-Search-*` headers take precedence over host metadata or context, then model values. Validate customer policy **before** passing overrides. Never forward arbitrary user headers. Keep `language`, `country`, `include_domains` and `boost_domains` out of model arguments. Query operators are not access controls.
 
-## Migrate an existing integration
+## Request validation
 
-**Upgrading from SDK 0.7.0:** pair SDK 1.0.0 with model 1.0.0. If you set `S1_ARTIFACT_DIR`, use a separate directory for the new bundle so older processes keep their original calibration. The new `calibration.json` includes the ten extraction heads; do not apply a second correction. The encoder fingerprint and `rxa1` token format are unchanged.
-
-Register `you-search` and `you-extract` by their exact MCP names. Remove `sub_queries`, progression fields and calls to the C ABI `harness` operation. The host now tracks prior reads, chooses follow-up actions and enforces retention policy. Regenerate serialized plans rather than reusing old ones. Search and extraction report `you/reflex.schema_version` `1.0.0`; calibration still reports `d0-v1`.
-
-| Existing workflow | Reflex equivalent |
-| --- | --- |
-| Single search | Put the evidence goal in `intent` and the terms in `query`. |
-| Multiple queries | Dispatch independent calls in parallel. Review results together. |
-| Read `results.web[]` or assume a flat list of links | Switch on `evidence[].kind`. Keep both web URLs and licensed attribution. |
-| One URL per call or a batch of bare URLs | Build `requests[]` with a specific `document_intent` for each URL. Handle partial success. |
-| Parse full document text from a tool response | Use `results[].markdown` for focused passages. Keep raw REST for complete document retrieval. |
-| Selecting pages | Read sources whose highlights leave important claims unresolved. |
-
-Refresh cached schemas and replace request builders and response parsers together. For extraction, omit `formats` for Markdown or supply one or two distinct formats. `timeout` must be an integer from 2 to 100 seconds. A malformed option rejects the batch before any page is read.
+For extraction, omit `formats` for Markdown or supply one or two distinct formats. `timeout` must be an integer from 2 to 100 seconds. A malformed option rejects the batch before any page is read.
 
 Only trusted host code should supply endpoint overrides, credentials or headers. Omit `auth` to use the runtime key. Blank credentials and invalid passthrough headers are errors; do not pass empty placeholders.
 
@@ -125,6 +112,8 @@ Only trusted host code should supply endpoint overrides, credentials or headers.
 Clients supporting MCP skills can use `skills/list` and `skills/get`. Resource clients can read `skill://you-web/SKILL.md` or `skill://you-calibrate/SKILL.md` when advertised. Otherwise load the linked files explicitly or omit them.
 
 The **skill** and **tool** named `you-calibrate` are separate capabilities. A remote service can offer guidance without accepting calibration data. Check `tools/list` and operator policy independently. Keep fitting outside the ordinary research loop: only submit authorized labeled cases through a trusted host that protects the returned token. Fitting does not update a running service.
+
+**Selecting an adapter.** Built-ins use a slug (`identity` or a caller preset). For a custom adapter, save the `adapter_token` returned by `you-calibrate` and pass it in `ExecuteContext.adapter_token` or `PlanContext.adapter_token`. The reference MCP server accepts either form in `params._meta["you/adapter"]`. An HTTP host can map `X-YDC-Adapter` to the token and `X-YDC-Adapter-Preset` to the slug. Use `adapter::resolve_adapter` for a local routing check. Neither category needs a signing secret. Custom adapters require a runtime that supports `rxp1` and uses the same [Reflex Search model](https://huggingface.co/youdotcom/reflex-search) encoder fingerprint. Keep adapter data out of logs and model arguments.
 
 ## Before sending production traffic
 

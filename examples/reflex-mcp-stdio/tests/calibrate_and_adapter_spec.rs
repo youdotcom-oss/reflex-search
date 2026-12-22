@@ -1,7 +1,6 @@
 use reflex_mcp_stdio::adapter::{
-    AdapterPolicyWire, CURRENT_ENCODER_FINGERPRINT, LOCAL_UNSIGNED_DEV_HMAC_KEY, QuantizedVecWire,
-    ReflexAdapterWirePayload, VerifyAdapterOutcome, WireHeadShift, apply_adapter_prob_shift,
-    encode_int8_vec, sign_reflex_adapter_token, verify_reflex_adapter_token,
+    AdapterPolicyWire, CURRENT_ENCODER_FINGERPRINT, QuantizedVecWire, ReflexAdapterWirePayload,
+    WireHeadShift, apply_adapter_prob_shift, encode_int8_vec, parse_wire_payload_value,
 };
 use reflex_mcp_stdio::s1_engine::S1Engine;
 use reflex_mcp_stdio::server::ReflexMcpServer;
@@ -247,7 +246,7 @@ async fn enforces_header_only_adapter_transport_complete_descriptions_and_sep264
 }
 
 #[test]
-fn packs_all_three_int8_heads_under_4kb_and_preserves_probability_accuracy() {
+fn checkpoint_int8_heads_preserve_probability_accuracy() {
     let mut z = vec![0.0f32; 768];
     let mut w1 = vec![0.0f32; 768];
     let mut w2 = vec![0.0f32; 768];
@@ -268,64 +267,48 @@ fn packs_all_three_int8_heads_under_4kb_and_preserves_probability_accuracy() {
     let (q3, s3) = encode_int8_vec(&w3);
     let (qc, sc) = encode_int8_vec(&z);
 
-    let tok = sign_reflex_adapter_token(
-        &ReflexAdapterWirePayload {
-            v: 1,
-            encoder_fingerprint: CURRENT_ENCODER_FINGERPRINT.to_string(),
-            kid: "k1".to_string(),
-            preset_slug: Some("joint-3head-int8".to_string()),
-            nn_floor: Some(0.55),
-            centroids_f16: None,
-            centroids_i8: Some(vec![QuantizedVecWire {
-                q_i8: qc,
-                scale: sc,
-            }]),
-            worth_reading: Some(WireHeadShift {
-                delta_b: Some(-0.12),
-                temp_scale: Some(1.05),
-                w_f16: None,
-                q_i8: Some(q1),
-                q_scale: Some(s1),
-            }),
-            extract_relevance: Some(WireHeadShift {
-                delta_b: Some(0.08),
-                temp_scale: Some(0.95),
-                w_f16: None,
-                q_i8: Some(q2),
-                q_scale: Some(s2),
-            }),
-            next_step_stop: Some(WireHeadShift {
-                delta_b: Some(0.15),
-                temp_scale: Some(1.02),
-                w_f16: None,
-                q_i8: Some(q3),
-                q_scale: Some(s3),
-            }),
-            set_shape: None,
-            policy: Some(AdapterPolicyWire {
-                round2_hard_ceiling: Some(7),
-                round3_max_extract_urls: Some(1),
-                bm25_secondary_peak_ratio: Some(0.62),
-                bare_root_min_score: Some(0.68),
-                ..Default::default()
-            }),
-        },
-        LOCAL_UNSIGNED_DEV_HMAC_KEY,
-    )
-    .expect("sign 3-head int8 token");
+    let wire = ReflexAdapterWirePayload {
+        v: 1,
+        encoder_fingerprint: CURRENT_ENCODER_FINGERPRINT.to_string(),
 
-    assert!(
-        tok.len() < 4_000,
-        "Expected 3-head int8 rxa1 token < 4,000 bytes (HPACK table limit), got {} bytes",
-        tok.len()
-    );
-
-    let VerifyAdapterOutcome::Ok(parsed) =
-        verify_reflex_adapter_token(&tok, LOCAL_UNSIGNED_DEV_HMAC_KEY, "k1")
-    else {
-        panic!("expected valid int8 token");
+        preset_slug: Some("joint-3head-int8".to_string()),
+        nn_floor: Some(0.55),
+        centroids_f16: None,
+        centroids_i8: Some(vec![QuantizedVecWire {
+            q_i8: qc,
+            scale: sc,
+        }]),
+        worth_reading: Some(WireHeadShift {
+            delta_b: Some(-0.12),
+            temp_scale: Some(1.05),
+            w_f16: None,
+            q_i8: Some(q1),
+            q_scale: Some(s1),
+        }),
+        extract_relevance: Some(WireHeadShift {
+            delta_b: Some(0.08),
+            temp_scale: Some(0.95),
+            w_f16: None,
+            q_i8: Some(q2),
+            q_scale: Some(s2),
+        }),
+        next_step_stop: Some(WireHeadShift {
+            delta_b: Some(0.15),
+            temp_scale: Some(1.02),
+            w_f16: None,
+            q_i8: Some(q3),
+            q_scale: Some(s3),
+        }),
+        set_shape: None,
+        policy: Some(AdapterPolicyWire {
+            round2_hard_ceiling: Some(7),
+            round3_max_extract_urls: Some(1),
+            bm25_secondary_peak_ratio: Some(0.62),
+            bare_root_min_score: Some(0.68),
+            ..Default::default()
+        }),
     };
-
+    let parsed = parse_wire_payload_value(&json!(wire)).unwrap();
     // Exact float32 probability vs int8 quantized probability must agree within < 0.002
     let dot_exact: f64 = w1
         .iter()

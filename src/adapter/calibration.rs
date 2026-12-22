@@ -9,49 +9,42 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 #[test]
-fn branch_cap_signed_scope() {
+fn branch_cap_bounds() {
     for n in [0, 1, 2, 3] {
         let fp = "d0:test";
-        let mut w = make_identity_wire("personal", fp, "k1");
+        let mut w = make_identity_wire("personal", fp);
         w.policy = Some(serde_json::from_value(json!({"covered_branch":[1,n]})).unwrap());
-        let token = sign_reflex_adapter_token(&w, "local-only").unwrap();
-        match verify_reflex_adapter_token_for_fingerprint(&token, "local-only", "k1", fp) {
-            VerifyAdapterOutcome::Ok(a) => assert!(!a.is_identity() && n <= 2),
-            VerifyAdapterOutcome::Invalid { .. } => assert!(n > 2),
-        }
+        assert_eq!(
+            parse_wire_payload(w).is_ok_and(|a| !a.is_identity()),
+            n <= 2
+        );
     }
 }
 
 #[cfg(test)]
 #[test]
-fn climb_cap_signed_scope() {
+fn climb_cap_bounds() {
     for n in [349, 350, 612, 850, 851] {
         let fp = "d0:test";
-        let mut w = make_identity_wire("climb", fp, "k1");
+        let mut w = make_identity_wire("climb", fp);
         w.policy = Some(serde_json::from_value(json!({"early_worth_milli":[600,n,605]})).unwrap());
-        let token = sign_reflex_adapter_token(&w, "local-only").unwrap();
-        match verify_reflex_adapter_token_for_fingerprint(&token, "local-only", "k1", fp) {
-            VerifyAdapterOutcome::Ok(a) => assert!(!a.is_identity() && (350..=850).contains(&n)),
-            VerifyAdapterOutcome::Invalid { .. } => assert!(!(350..=850).contains(&n)),
-        }
+        assert_eq!(
+            parse_wire_payload(w).is_ok_and(|a| !a.is_identity()),
+            (350..=850).contains(&n)
+        );
     }
 }
 
 #[test]
-fn focused_cap_signed_scope() {
+fn focused_cap_bounds() {
     let fp = "d0:fixture";
     for n in [0, 1, 2, 3] {
-        let mut w = make_identity_wire("focus", fp, "k1");
+        let mut w = make_identity_wire("focus", fp);
         w.policy = Some(serde_json::from_value(json!({"focused_read_cap":n})).unwrap());
-        let t = sign_reflex_adapter_token(&w, "local-only").unwrap();
-        assert!(t.len() < 4096);
-        match verify_reflex_adapter_token_for_fingerprint(&t, "local-only", "k1", fp) {
-            VerifyAdapterOutcome::Ok(a) => {
-                assert!((1..=2).contains(&n));
-                assert!(!a.is_identity());
-            }
-            VerifyAdapterOutcome::Invalid { .. } => assert!(!(1..=2).contains(&n)),
-        }
+        assert_eq!(
+            parse_wire_payload(w).is_ok_and(|a| !a.is_identity()),
+            (1..=2).contains(&n)
+        );
     }
 }
 
@@ -197,16 +190,13 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
         }
     }
     let (pos, neg): (Vec<_>, Vec<_>) = (0..cases.len()).partition(|&i| cases[i].outcome);
-    let mut token = None;
     let mut report = Value::Null;
-    let kid = resolve_adapter_active_kid();
     let target = input.target.as_str();
     let candidate = if let Some(id) = caller {
         let (cv, winner) = super::climb::select(
             id,
             e.artifact_calibration(),
             e.extract_meets_intent_floor().unwrap_or(0.42),
-            &kid,
             &cases,
             &rules,
             &validation,
@@ -214,18 +204,14 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
         report = cv;
         winner
     } else if cases.len() >= 60 && groups.len() >= 10 && pos.len() >= 5 && neg.len() >= 5 {
-        let (cv, passed) = cross_validate(&cases, &pos, &neg, target, fp, &kid)?;
+        let (cv, passed) = cross_validate(&cases, &pos, &neg, target, fp)?;
         report = cv;
-        passed.then(|| fit(&cases.iter().collect::<Vec<_>>(), target, fp, &kid))
+        passed.then(|| fit(&cases.iter().collect::<Vec<_>>(), target, fp))
     } else {
         None
     };
-    if let Some(wire) = candidate {
-        let t = sign_reflex_adapter_token(&wire, &resolve_adapter_hmac_secret())?;
-        ensure!(t.len() < 4096, "token size");
-        token = Some(t);
-    }
-    let out = json!({"graduated":token.is_some(),"adapter_token":token,"byte_length":token.as_ref().map(String::len),"encoder_fingerprint":fp,"kid":kid,"cv_report":report,"cases":input.cases.len(),"groups":groups.len(),"target":target,"schema_version":"d0-v1"});
+    let token = candidate.map(portable::encode).transpose()?;
+    let out = json!({"graduated":token.is_some(),"adapter_token":token,"byte_length":token.as_ref().map(String::len),"encoder_fingerprint":fp,"cv_report":report,"cases":input.cases.len(),"groups":groups.len(),"target":target,"schema_version":"d0-v1"});
     let meta = json!({"you/reflex":{"schema_version":"d0-v1","s1_latency_ms":start.elapsed().as_millis()}});
     Ok(ToolWireResponse {
         is_error: false,
@@ -235,12 +221,8 @@ pub(crate) fn calibrate(e: &S1Engine, input: CalibrateInput) -> Result<ToolWireR
         prune_events: vec![],
     })
 }
-fn fit(
-    train: &[&EncodedCalibrationCase],
-    target: &str,
-    fp: &str,
-    kid: &str,
-) -> ReflexAdapterWirePayload {
+
+fn fit(train: &[&EncodedCalibrationCase], target: &str, fp: &str) -> ReflexAdapterWirePayload {
     let (q, s) = encode_int8_vec(&fit_directional_logistic_residual(train));
     let shift = WireHeadShift {
         delta_b: Some(0.),
@@ -249,7 +231,7 @@ fn fit(
         q_i8: Some(q),
         q_scale: Some(s),
     };
-    let mut w = make_identity_wire("d0-calibrated", fp, kid);
+    let mut w = make_identity_wire("custom", fp);
     if target == "worth_reading" {
         w.worth_reading = Some(shift)
     } else {
@@ -263,7 +245,6 @@ fn cross_validate(
     neg: &[usize],
     target: &str,
     fp: &str,
-    kid: &str,
 ) -> Result<(Value, bool)> {
     let folds = assign_group_stratified_folds(cases, pos, neg);
     let mut pairs = vec![];
@@ -281,7 +262,7 @@ fn cross_validate(
             train.iter().any(|r| r.outcome) && train.iter().any(|r| !r.outcome),
             "missing training class"
         );
-        let ad = parse_wire_payload(fit(&train, target, fp, kid))?;
+        let ad = parse_wire_payload(fit(&train, target, fp))?;
         for (i, r) in cases.iter().enumerate().filter(|(i, _)| folds[*i] == fold) {
             let p = apply_adapter_prob_shift(
                 r.p_base,
@@ -341,14 +322,29 @@ fn grouped_quantized_gate_handles_signal_and_identity() {
     let folds = assign_group_stratified_folds(&cases, &pos, &neg);
     assert!(folds.as_chunks::<2>().0.iter().all(|f| f[0] == f[1]));
     for target in ["worth_reading", "extract_relevance"] {
-        let (cv, ok) = cross_validate(&cases, &pos, &neg, target, "d0:unit", "test").unwrap();
+        let (cv, ok) =
+            cross_validate(&cases, &pos, &neg, target, CURRENT_ENCODER_FINGERPRINT).unwrap();
         assert!(ok, "{cv}");
+        let wire = fit(
+            &cases.iter().collect::<Vec<_>>(),
+            target,
+            CURRENT_ENCODER_FINGERPRINT,
+        );
+        let token = portable::encode(wire).unwrap();
+        let ad = resolve_adapter(None, None, Some(&token), None, None)
+            .adapter
+            .unwrap();
+        assert_eq!(ad.worth_reading.is_some(), target == "worth_reading");
+        assert_eq!(
+            ad.extract_relevance.is_some(),
+            target == "extract_relevance"
+        );
     }
     for x in &mut cases {
         x.z[0] = 1.;
     }
     assert!(
-        !cross_validate(&cases, &pos, &neg, "worth_reading", "d0:unit", "test")
+        !cross_validate(&cases, &pos, &neg, "worth_reading", "d0:unit")
             .unwrap()
             .1
     );
