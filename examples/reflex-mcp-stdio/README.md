@@ -12,7 +12,7 @@ Supply a built-in slug or the returned custom `adapter_token` in `params._meta["
 - **`skill://you-web/SKILL.md`** — optional [research and citation guidance](../../skills/you-web/SKILL.md) for agents
 - **`skill://you-calibrate/*`** — optional [calibration skill](../../skills/you-calibrate/SKILL.md) and supporting files
 
-Both skills are discoverable through the SEP-2640 MCP Skills Extension (`io.modelcontextprotocol/skills`) and readable as resources. They are not injected into prompts. See the [integration guide](../../docs/integration-guide.md) for SDK and remote MCP migration.
+Both skills are discoverable through the SEP-2640 MCP Skills Extension (`io.modelcontextprotocol/skills`) and readable as resources. They are not injected into prompts. See the [integration guide](../../docs/integration-guide.md) for SDK and remote MCP setup.
 
 ---
 
