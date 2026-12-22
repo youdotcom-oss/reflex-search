@@ -8,7 +8,7 @@ use tokio::{
     net::TcpListener,
 };
 
-async fn run(codes: &'static [u16], cap: usize, extract: bool) -> ExecuteResponse {
+async fn run(codes: &'static [u16], cap: usize, extract_source: Option<&str>) -> ExecuteResponse {
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", socket.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -39,10 +39,10 @@ async fn run(codes: &'static [u16], cap: usize, extract: bool) -> ExecuteRespons
         None,
     )
     .unwrap();
-    let mut req = if extract {
+    let mut req = if let Some(source) = extract_source {
         ExecuteRequest::new(
             "you-extract",
-            json!({"requests":[{"url":"https://example.org/p","document_intent":"current stock","extraction_source":"fetch"}]}),
+            json!({"requests":[{"url":"https://example.org/p","document_intent":"current stock","extraction_source":source}]}),
         )
     } else {
         ExecuteRequest::new(
@@ -62,22 +62,62 @@ async fn run(codes: &'static [u16], cap: usize, extract: bool) -> ExecuteRespons
     task.abort();
     result
 }
+
+#[test]
+fn misspelled_credentials_are_not_treated_as_omitted() {
+    let request = json!({"tool":"you-search", "args":{}, "auth":{"apiKey":"caller-key"}});
+    assert!(serde_json::from_value::<ExecuteRequest>(request).is_err());
+}
+
+#[tokio::test]
+async fn invalid_caller_credentials_never_use_the_runtime_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rt = ReflexRuntime::with_engine(
+        RuntimeConfig {
+            disable_s1: true,
+            search_url: format!("http://{}", listener.local_addr().unwrap()),
+            default_api_key: Some("host-key".into()),
+            timeout_ms: 1000,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    for auth in [
+        json!(" "),
+        json!({"api_key":""}),
+        json!({"bearer":" "}),
+        json!({"headers":{"Authorization":"Bearer invalid\nvalue"}}),
+        json!({"headers":{"x-api-key":" "}}),
+    ] {
+        let mut req = ExecuteRequest::new(
+            "you-search",
+            json!({"query":"CPI", "intent":"Find inflation"}),
+        );
+        req.auth = Some(serde_json::from_value(auth).unwrap());
+        let result = rt.execute(req).await;
+        assert!(result.is_error);
+        assert_eq!(result.telemetry.searches_used, 0);
+        assert!(!result.content[0].contains("host-key"));
+    }
+}
+
 #[tokio::test]
 async fn data_only_pro_card_preserves_citation_attribution() {
-    let r = run(&[200], 1, false).await;
+    let r = run(&[200], 1, None).await;
     assert_eq!(r.telemetry.citations.len(), 1);
     assert_eq!(r.telemetry.citations[0].attribution, ["Example publisher"]);
 }
 #[tokio::test]
 async fn max_branches_one_bounds_transport_retries() {
-    let r = run(&[429, 200], 1, false).await;
+    let r = run(&[429, 200], 1, None).await;
     assert!(r.is_error);
     assert_eq!(r.telemetry.searches_used, 1);
     assert_eq!(r.telemetry.exchanges.unwrap()[0].status_code, Some(429));
 }
 #[tokio::test]
 async fn quoted_retry_shares_transport_budget() {
-    let r = run(&[502, 200, 403], 2, false).await;
+    let r = run(&[502, 200, 403], 2, None).await;
     assert!(!r.is_error);
     assert_eq!(r.telemetry.searches_used, 2);
     assert_eq!(r.telemetry.exchanges.unwrap().len(), 2);
@@ -85,7 +125,7 @@ async fn quoted_retry_shares_transport_budget() {
 }
 #[tokio::test]
 async fn failed_relaxed_retry_preserves_primary_usage() {
-    let r = run(&[200, 403], 2, false).await;
+    let r = run(&[200, 403], 2, None).await;
     assert_eq!(r.telemetry.answered_searches, 1);
     assert_eq!(r.telemetry.searches_used, 2);
     assert_eq!(
@@ -94,8 +134,13 @@ async fn failed_relaxed_retry_preserves_primary_usage() {
     );
 }
 #[tokio::test]
-async fn explicit_fetch_timeout_never_silently_returns_cache() {
-    let r = run(&[504, 200], 2, true).await;
+async fn only_blend_retries_a_timeout_against_cache() {
+    let r = run(&[408, 200], 2, Some("blend")).await;
+    assert_eq!(r.telemetry.extract_urls_used, 1);
+    let exchanges = r.telemetry.exchanges.unwrap();
+    assert_eq!(exchanges.len(), 2);
+    assert_eq!(exchanges[1].request_body["extraction_source"], "cache");
+    let r = run(&[504, 200], 2, Some("fetch")).await;
     assert_eq!(r.telemetry.exchanges.unwrap().len(), 1);
     assert_eq!(r.telemetry.extract_urls_used, 0);
 }

@@ -551,6 +551,20 @@ async fn atomic_stdio_publishes_and_runs_one_query_without_research_state() {
     .unwrap();
     let client = ().serve(transport).await.unwrap();
     let tools = serde_json::to_value(client.list_all_tools().await.unwrap()).unwrap();
+    for retired in ["reflex-search", "reflex-extract"] {
+        assert!(
+            client
+                .call_tool(CallToolRequestParams::new(retired))
+                .await
+                .is_err()
+        );
+    }
+    let options = &tools[1]["inputSchema"]["properties"]["requests"]["items"]["properties"];
+    assert_eq!(options["timeout"]["minimum"].as_f64(), Some(2.0));
+    assert_eq!(options["timeout"]["maximum"].as_f64(), Some(100.0));
+    assert_eq!(options["formats"]["minItems"], 1);
+    assert_eq!(options["formats"]["maxItems"], 2);
+    assert_eq!(options["formats"]["uniqueItems"], true);
     let schema = &tools[0]["inputSchema"];
     assert_eq!(schema["required"], json!(["query", "intent"]));
     assert!(schema["properties"].get("sub_queries").is_none());

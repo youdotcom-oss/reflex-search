@@ -204,41 +204,6 @@ fn coerce_array_field(obj: &mut Map<String, Value>, key: &str, wrap_plain_str: b
     }
 }
 
-fn coerce_extract_args(raw_args: &mut Value) {
-    if let Some(arr) = raw_args.get_mut("requests").and_then(Value::as_array_mut) {
-        for item in arr {
-            if let Some(r_obj) = item.as_object_mut() {
-                coerce_uint_field(r_obj, "timeout");
-                if let Some(fmts) = r_obj.get("formats").cloned() {
-                    let norm_fmts = match fmts {
-                        Value::String(s) => Some(json!([s])),
-                        Value::Object(m) => {
-                            m.get("item").and_then(Value::as_str).map(|s| json!([s]))
-                        }
-                        Value::Array(fa) => {
-                            let flat: Vec<Value> = fa
-                                .into_iter()
-                                .filter_map(|x| {
-                                    if let Some(s) = x.as_str() {
-                                        Some(json!(s))
-                                    } else {
-                                        x.get("item").and_then(Value::as_str).map(|s| json!(s))
-                                    }
-                                })
-                                .collect();
-                            Some(Value::Array(flat))
-                        }
-                        _ => None,
-                    };
-                    if let Some(nf) = norm_fmts {
-                        r_obj.insert("formats".to_string(), nf);
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// Resolves the artifact calibration a stage must use, **independent of encoder admission**:
 /// the runtime-supplied `ctx.artifact_cal` (always the loaded artifact) takes precedence, falling
 /// back to the engine's calibration for Sans-I/O callers. Whether a stage holds an S1 permit must
@@ -527,12 +492,8 @@ pub struct PlannedExtractSlot {
     pub document_intent: String,
     pub formats: Vec<String>,
     pub can_use_lru: bool,
-    pub prefer_upstream_cache: bool,
-    pub primary_source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub primary_body: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub blend_fallback_body: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_cache_fallback_body: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -587,8 +548,6 @@ impl ExtractPlanState {
                 other.pre_resolved.is_none()
                     && slot.primary_body.is_some()
                     && other.primary_body == slot.primary_body
-                    && other.prefer_upstream_cache == slot.prefer_upstream_cache
-                    && other.blend_fallback_body == slot.blend_fallback_body
                     && other.timeout_cache_fallback_body == slot.timeout_cache_fallback_body
             })
             .map_or(slot.slot_idx, |first| first.slot_idx)
@@ -615,11 +574,9 @@ fn citation_url(resolved: &str, requested: &str) -> String {
 pub fn extract_plan(
     engine: Option<&S1Engine>,
     page_cache: &mut PublicPageLru,
-    mut raw_args: Value,
+    raw_args: Value,
     ctx: PlanContext,
 ) -> ExtractPlanOutcome {
-    coerce_extract_args(&mut raw_args);
-
     let parsed: FanoutExtractInput = match serde_json::from_value(raw_args) {
         Ok(v) => v,
         Err(e) => {
@@ -637,6 +594,22 @@ pub fn extract_plan(
         };
     }
     for r in &parsed.requests {
+        if r.timeout.is_some_and(|t| !(2..=100).contains(&t)) {
+            return ExtractPlanOutcome::Error {
+                response: ToolWireResponse::error(
+                    "Error: timeout must be between 2 and 100 seconds.",
+                ),
+            };
+        }
+        if let Some(formats) = &r.formats
+            && !(formats.len() == 1 || (formats.len() == 2 && formats[0] != formats[1]))
+        {
+            return ExtractPlanOutcome::Error {
+                response: ToolWireResponse::error(
+                    "Error: formats must contain one or two distinct formats.",
+                ),
+            };
+        }
         if r.document_intent.trim().chars().count() < 2 {
             return ExtractPlanOutcome::Error {
                 response: ToolWireResponse::error(
@@ -672,7 +645,6 @@ pub fn extract_plan(
         let formats: Vec<String> = req
             .formats
             .as_ref()
-            .filter(|f| !f.is_empty())
             .map(|f| f.iter().map(|x| x.as_str().to_string()).collect())
             .unwrap_or_else(|| vec![ExtractFormat::Markdown.as_str().to_string()]);
         let fmt_refs: Vec<&str> = formats.iter().map(String::as_str).collect();
@@ -684,10 +656,7 @@ pub fn extract_plan(
                 document_intent: req.document_intent,
                 formats,
                 can_use_lru: false,
-                prefer_upstream_cache: false,
-                primary_source: None,
                 primary_body: None,
-                blend_fallback_body: None,
                 timeout_cache_fallback_body: None,
                 pre_resolved: Some(PreResolvedExtractSlot {
                     url,
@@ -735,10 +704,7 @@ pub fn extract_plan(
                 document_intent: req.document_intent,
                 formats,
                 can_use_lru,
-                prefer_upstream_cache: false,
-                primary_source: None,
                 primary_body: None,
-                blend_fallback_body: None,
                 timeout_cache_fallback_body: None,
                 pre_resolved: Some(PreResolvedExtractSlot {
                     url: cached_url,
@@ -763,7 +729,7 @@ pub fn extract_plan(
             json!({ "extraction_formats": fmt_refs }),
         );
         if let Some(to) = req.timeout {
-            base_body.insert("timeout".to_string(), json!(to.clamp(2, 100)));
+            base_body.insert("timeout".to_string(), json!(to));
         }
         if let Some(pe) = req.parse_effort {
             base_body.insert("parse_effort".to_string(), json!(pe.as_str()));
@@ -784,10 +750,7 @@ pub fn extract_plan(
             document_intent: req.document_intent,
             formats,
             can_use_lru,
-            prefer_upstream_cache: false,
-            primary_source: Some(source.as_str().to_string()),
             primary_body: Some(Value::Object(base_body)),
-            blend_fallback_body: None,
             timeout_cache_fallback_body,
             pre_resolved: None,
         });

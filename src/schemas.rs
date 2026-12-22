@@ -284,6 +284,7 @@ pub struct FanoutExtractRequestItem {
     pub document_intent: String,
     /// Output formats: ["markdown"] (default), ["html"], or ["markdown", "html"].
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 2), extend("uniqueItems" = true))]
     pub formats: Option<Vec<ExtractFormat>>,
     /// "blend" (default) uses cached content and crawls on a miss. "cache" reads cached content only.
     /// Use "fetch" when you need to verify the page's current state (e.g., price or availability)
@@ -293,6 +294,7 @@ pub struct FanoutExtractRequestItem {
     pub extraction_source: Option<ExtractionSource>,
     /// Optional crawl timeout in seconds (2–100; default 25).
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 2, max = 100))]
     pub timeout: Option<u8>,
     /// PDF parsing effort: "lite" or "standard" (default).
     #[serde(skip_serializing_if = "Option::is_none")]

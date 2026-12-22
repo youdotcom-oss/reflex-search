@@ -20,6 +20,41 @@ fn plan(cache: &mut PublicPageLru, requests: Value) -> ExtractPlanState {
 }
 
 #[test]
+fn malformed_options_reject_the_batch_instead_of_changing_the_read() {
+    let mut cache = PublicPageLru::default();
+    let item = json!({"url":"https://example.com", "document_intent":"Find the date"});
+    for (field, value) in [
+        ("formats", json!(["html", 42])),
+        ("formats", json!([])),
+        ("formats", json!(["html", "html"])),
+        ("formats", json!({"item":"html"})),
+        ("timeout", json!(1)),
+        ("timeout", json!(101)),
+        ("timeout", json!("2.8")),
+    ] {
+        let mut bad = item.clone();
+        bad[field] = value;
+        let args = json!({"requests":[item,bad]});
+        assert!(
+            matches!(
+                extract_plan(None, &mut cache, args, PlanContext::default()),
+                ExtractPlanOutcome::Error { .. }
+            ),
+            "accepted {bad}"
+        );
+    }
+    for timeout in [2, 100] {
+        let mut valid = item.clone();
+        valid["timeout"] = json!(timeout);
+        let state = plan(&mut cache, json!([valid]));
+        assert_eq!(
+            state.slots[0].primary_body.as_ref().unwrap()["timeout"],
+            timeout
+        );
+    }
+}
+
+#[test]
 fn incompatible_fetches_and_blocked_slots_cannot_share_content() {
     let mut cache = PublicPageLru::default();
     let mut requests =

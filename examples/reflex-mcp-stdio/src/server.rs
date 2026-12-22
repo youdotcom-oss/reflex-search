@@ -10,8 +10,7 @@ use reflex_search::{
     runtime::{ExecuteContext, ExecuteRequest, ReflexRuntime},
     search::SEARCH_META_KEY,
     tool_specs::{
-        ToolProjection, YOU_CALIBRATE_TOOL_NAME, YOU_EXTRACT_TOOL_NAME, YOU_SEARCH_TOOL_NAME,
-        project_tool_contracts,
+        ToolProjection, YOU_CALIBRATE_TOOL_NAME, YOU_SEARCH_TOOL_NAME, project_tool_contracts,
     },
 };
 use rmcp::{
@@ -52,12 +51,7 @@ fn wire_to_call_result(w: ToolWireResponse) -> CallToolResult {
 }
 
 fn tool(name: &str) -> Option<&'static Tool> {
-    let canonical = match name {
-        "reflex-search" => YOU_SEARCH_TOOL_NAME,
-        "reflex-extract" => YOU_EXTRACT_TOOL_NAME,
-        other => other,
-    };
-    TOOLS.iter().find(|t| t.name == canonical)
+    TOOLS.iter().find(|t| t.name == name)
 }
 
 impl ServerHandler for ReflexMcpServer {

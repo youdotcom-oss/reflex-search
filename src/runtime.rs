@@ -201,7 +201,7 @@ pub struct RuntimeDefaultsPatch {
 /// pass `{ "bearer": "..." }` (MCP OAuth), or pass `{ "api_key": "...", "headers": { ... } }`
 /// (internal multi-tenant gateways).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum ExecuteAuth {
     /// Shorthand API key string (`"ydc-..."`).
     ApiKey(String),
@@ -859,45 +859,37 @@ impl ReflexRuntime {
         );
 
         let mut has_custom_headers = false;
-        let mut explicit_api_key: Option<&str> = None;
-        let mut explicit_bearer: Option<&str> = None;
-
-        match auth {
-            Some(ExecuteAuth::ApiKey(k)) => {
-                if !k.trim().is_empty() {
-                    explicit_api_key = Some(k.trim());
-                }
-            }
+        let (explicit_api_key, explicit_bearer) = match auth {
+            Some(ExecuteAuth::ApiKey(k)) => (Some(k.trim()), None),
             Some(ExecuteAuth::Detailed {
                 api_key,
                 bearer,
                 headers,
             }) => {
-                if let Some(k) = api_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    explicit_api_key = Some(k);
-                }
-                if let Some(b) = bearer.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    explicit_bearer = Some(b);
-                }
-                for (hk, hv) in headers {
-                    let hk_trim = hk.trim();
-                    let hv_trim = hv.trim();
-                    if hk_trim.is_empty()
-                        || hv_trim.is_empty()
-                        || hk_trim.to_ascii_lowercase().starts_with("x-search-")
-                    {
+                for (key, value) in headers {
+                    let name = HeaderName::from_bytes(key.as_bytes())
+                        .map_err(|_| "Error: Invalid passthrough header name.")?;
+                    if name.as_str().starts_with("x-search-") {
                         continue;
                     }
-                    if let (Ok(name), Ok(val)) = (
-                        HeaderName::from_bytes(hk_trim.as_bytes()),
-                        HeaderValue::from_str(hv_trim),
-                    ) {
-                        map.insert(name, val);
-                        has_custom_headers = true;
+                    let value = value.trim();
+                    if value.is_empty() {
+                        return Err("Error: Empty passthrough header value.".into());
                     }
+                    let value = HeaderValue::from_str(value)
+                        .map_err(|_| "Error: Invalid passthrough header value.")?;
+                    map.insert(name, value);
+                    has_custom_headers = true;
                 }
+                (
+                    api_key.as_deref().map(str::trim),
+                    bearer.as_deref().map(str::trim),
+                )
             }
-            None => {}
+            None => (None, None),
+        };
+        if explicit_api_key == Some("") || explicit_bearer == Some("") {
+            return Err("Error: Empty caller credential.".into());
         }
 
         if let Some(b) = explicit_bearer {
@@ -1179,30 +1171,15 @@ impl ReflexRuntime {
                     &mut billed,
                 )
                 .await;
-                let mut any_2xx = matches!(&attempt, ExtractAttempt::Ok { .. });
-
-                let cache_miss = match &attempt {
-                    ExtractAttempt::Status {
-                        code: 404 | 422, ..
-                    } => true,
-                    ExtractAttempt::Ok { raw_json, .. } => is_empty_extract_payload(raw_json),
-                    _ => false,
-                };
-
-                let fallback = if slot.prefer_upstream_cache && cache_miss {
-                    slot.blend_fallback_body
-                } else if matches!(
-                    &attempt,
-                    ExtractAttempt::Status {
-                        code: 408 | 502 | 504,
-                        ..
-                    } | ExtractAttempt::Transport(_, true)
-                ) {
-                    slot.timeout_cache_fallback_body
-                } else {
-                    None
-                };
-                if let Some(body) = fallback {
+                if let Some(body) = slot.timeout_cache_fallback_body
+                    && matches!(
+                        &attempt,
+                        ExtractAttempt::Status {
+                            code: 408 | 502 | 504,
+                            ..
+                        } | ExtractAttempt::Transport(_, true)
+                    )
+                {
                     sent_counter.fetch_add(1, Ordering::Relaxed);
                     attempt = send_extract_post(
                         &client,
@@ -1214,22 +1191,19 @@ impl ReflexRuntime {
                         &mut billed,
                     )
                     .await;
-                    any_2xx |= matches!(&attempt, ExtractAttempt::Ok { .. });
-                }
-
-                // Single-count per requested URL slot, including retries.
-                if any_2xx {
-                    ok_slots.fetch_add(1, Ordering::Relaxed);
                 }
 
                 match attempt {
-                    ExtractAttempt::Ok { raw_json } => UpstreamExtractSlotResponse {
-                        slot_idx: slot.slot_idx,
-                        raw_json: Some(raw_json),
-                        billed,
-                        http_status_error: None,
-                        transport_error: None,
-                    },
+                    ExtractAttempt::Ok { raw_json } => {
+                        ok_slots.fetch_add(1, Ordering::Relaxed);
+                        UpstreamExtractSlotResponse {
+                            slot_idx: slot.slot_idx,
+                            raw_json: Some(raw_json),
+                            billed,
+                            http_status_error: None,
+                            transport_error: None,
+                        }
+                    }
                     ExtractAttempt::Status { code, detail } => {
                         {
                             let mut guard = err_slot.lock().expect("err_slot lock");
@@ -1445,19 +1419,6 @@ fn count_search_hits(data: &Value) -> usize {
     data["results"]["web"].as_array().map_or(0, Vec::len)
         + data["results"]["news"].as_array().map_or(0, Vec::len)
         + data["results"]["knowledge"].as_array().map_or(0, Vec::len)
-}
-
-fn is_empty_extract_payload(raw_json: &Value) -> bool {
-    let md = raw_json["contents"]["full_page"]["markdown"]
-        .as_str()
-        .or_else(|| raw_json["markdown"].as_str())
-        .unwrap_or("");
-    let html = raw_json["contents"]["full_page"]["html"]
-        .as_str()
-        .or_else(|| raw_json["html"].as_str())
-        .unwrap_or("");
-    let chunks = raw_json["chunks"].as_array().map_or(0, Vec::len);
-    md.is_empty() && html.is_empty() && chunks == 0
 }
 
 enum SearchPostErr {

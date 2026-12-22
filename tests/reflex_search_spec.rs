@@ -320,7 +320,10 @@ fn extract_defaults_to_blend_without_overriding_model_choices() {
             slot.primary_body.as_ref().unwrap()["extraction_source"],
             source
         );
-        assert!(slot.blend_fallback_body.is_none());
+        assert_eq!(
+            slot.timeout_cache_fallback_body.is_some(),
+            source == "blend"
+        );
         assert_eq!(slot.can_use_lru, source != "fetch");
     }
 }
