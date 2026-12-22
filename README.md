@@ -126,38 +126,4 @@ In Reflex Search v1, the agent chooses which pages to open. `you-extract` scores
 
 To test the effect on your agent, compare its preset with `identity` on the same tasks. Identity disables personalization but keeps the shared scorer running. On eight questions per caller with fixed pages, the v1 corrections and identity differed on 7/160 document acceptance decisions. Both produced 79/80 supported answers.
 
-## Evaluation
-
-We tested standalone Reflex MCP in the **Pi CLI**, which exposes tools directly, and **OpenBot’s Pi client**, which discovers tools on demand. These tests compare complete agent systems, not the encoder alone.
-
-**Skill usage:** Neither Pi nor OpenBot used the optional [you-web skill](skills/you-web/SKILL.md) in these evaluations. The agents used the MCP tool descriptions without the skill’s additional guidance.
-
-### Across 19 caller models
-
-Each of 19 models attempted 12 numeric lookups three times per host and system at temperature zero. **Every caller used fewer input tokens with Reflex than with hosted MCP 4.3.0.** Across 1,327 matched attempts where both delivered, input fell from 94.02M to 56.88M tokens (−39.5%, including cache hits). Median time across delivered sessions was 14.47s vs. 12.57s for hosted MCP.
-
-| Correct attempts | Reflex | Hosted MCP 4.3.0 | Managed `web_auto` |
-| --- | ---: | ---: | ---: |
-| Pi (684) | 640 | 642 | 634 |
-| OpenBot (684) | 653 | 651 | 630 |
-| Both (1,368) | 1,293 | 1,293 | 1,264 |
-
-Reflex and `web_auto` each solved 450/456 caller–host–question combinations at least once in three tries. This test compared whole systems, not adapters against identity.
-
-### Assistant mix
-
-On 54 everyday tasks, Reflex passed **312 of 324 attempts** versus **307** for managed `web_auto`, using **30.2% fewer caller input tokens** and **22.7% fewer completion tokens**. Pi tied at 155 passes each. OpenBot accounted for the five additional passes (157 vs. 152).
-
-The full mix adds 15 deep-research questions to those 54 tasks (6 personal, 33 synthetic and 15 light searches). We used DeepSeek V4.1 Flash with deployment defaults and three attempts per question per host and system. Mean scores include partial credit:
-
-| Host | Everyday: Reflex | Everyday: `web_auto` | Full mix: Reflex | Full mix: `web_auto` |
-| --- | ---: | ---: | ---: | ---: |
-| Pi | 95.11% | 95.39% | 84.71% | 87.57% |
-| OpenBot | 95.64% | 93.83% | 87.31% | 86.14% |
-| Both | 95.37% | 94.61% | 86.01% | 86.86% |
-
-Neither the everyday lead nor the full-mix deficit was conclusive. On the full mix, Reflex used 22.9% fewer input tokens. Median delivery was slower (5.53 vs. 4.10 seconds), but the 90th percentile was faster (45.81 vs. 72.77 seconds). Managed search scored higher on all three deep-research benchmarks: DRACO, Finance Agent and MedBrowseComp.
-
-See the [model card](https://huggingface.co/youdotcom/reflex-search/blob/071b989676c14798118e88cdbeed01e1eb8d5572/README.md#evaluation-and-limitations) for paired intervals, methods and limitations.
-
 [SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/071b989676c14798118e88cdbeed01e1eb8d5572/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
