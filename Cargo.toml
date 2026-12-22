@@ -20,6 +20,10 @@ name = "reflex_search"
 crate-type = ["rlib", "cdylib"]
 path = "src/lib.rs"
 
+[[example]]
+name = "download_weights"
+required-features = ["runtime"]
+
 [[test]]
 name = "s1_admission_spec"
 required-features = ["runtime", "test-hooks"]

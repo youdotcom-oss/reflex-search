@@ -29,6 +29,12 @@ fn portable_correction_is_request_scoped_and_does_not_claim_an_issuer() {
         assert!((p - 0.63703).abs() < 0.0001);
     }
     assert!(route(None, None).adapter.unwrap().is_identity());
+
+    let misplaced = resolve(None, None, None, Some(&token), None);
+    assert!(!misplaced.explicit);
+    let warning = misplaced.warning.expect("unrecognized preset");
+    assert!(!warning.contains(&token));
+    assert_eq!(Some(warning), route(Some("unknown"), None).warning);
 }
 
 #[test]

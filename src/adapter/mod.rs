@@ -635,6 +635,12 @@ pub fn resolve_adapter(
         .filter(|s| !s.is_empty())
         .or_else(|| input_adapter.map(str::trim).filter(|s| !s.is_empty()));
 
+    let unknown = || ResolvedInboundAdapter {
+        adapter: resolve_artifact_consensus_adapter(artifact_cal),
+        explicit: false,
+        stale: false,
+        warning: Some("Unknown adapter; fell back to universal base heads.".into()),
+    };
     if let Some(cand) = candidate {
         if cand.starts_with("rxp") {
             return portable::resolve(cand, artifact_cal);
@@ -649,12 +655,7 @@ pub fn resolve_adapter(
                 warning: None,
             };
         }
-        return ResolvedInboundAdapter {
-            adapter: resolve_artifact_consensus_adapter(artifact_cal),
-            explicit: false,
-            stale: false,
-            warning: Some("Unknown adapter; fell back to universal base heads.".into()),
-        };
+        return unknown();
     }
 
     let model_or_preset = env_preset
@@ -673,14 +674,7 @@ pub fn resolve_adapter(
             };
         }
         if caller_model.is_none() {
-            return ResolvedInboundAdapter {
-                adapter: resolve_artifact_consensus_adapter(artifact_cal),
-                explicit: false,
-                stale: false,
-                warning: Some(format!(
-                    "Unknown X-YDC-Adapter-Preset '{preset_str}'; fell back to universal base heads."
-                )),
-            };
+            return unknown();
         }
     }
 

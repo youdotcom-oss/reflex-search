@@ -19,10 +19,11 @@ fn cached_model_artifact_dir() -> Option<PathBuf> {
     if std::env::var("REFLEX_SKIP_WEIGHT_TESTS").as_deref() == Ok("1") {
         return None;
     }
-    let dir = std::env::var("S1_ARTIFACT_DIR")
-        .ok()
-        .map(PathBuf::from)
-        .unwrap_or_else(reflex_search::weights::default_artifact_cache_dir);
+    if let Some(dir) = std::env::var_os("S1_ARTIFACT_DIR") {
+        // An explicitly configured checkpoint is required, not an optional local cache.
+        return Some(PathBuf::from(dir));
+    }
+    let dir = reflex_search::weights::default_artifact_cache_dir();
     dir.join("model.safetensors").is_file().then_some(dir)
 }
 
