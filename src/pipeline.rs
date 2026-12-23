@@ -137,11 +137,16 @@ impl UpstreamSearchResponse {
             return Err(error);
         }
         let results = &self.data["results"];
-        if !results.is_object()
-            || ["web", "news", "knowledge"]
-                .iter()
-                .any(|key| results.get(*key).is_some_and(|items| !items.is_array()))
-        {
+        let mut has_collection = false;
+        for key in ["web", "news", "knowledge"] {
+            if let Some(items) = results.get(key) {
+                if !items.is_array() {
+                    return Err("Invalid upstream search results.");
+                }
+                has_collection = true;
+            }
+        }
+        if !has_collection {
             return Err("Invalid upstream search results.");
         }
         Ok(results)

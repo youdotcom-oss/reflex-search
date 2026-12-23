@@ -1002,15 +1002,9 @@ impl ReflexRuntime {
             )
             .await
             {
-                Ok(mut data) => {
+                Ok(data) => {
                     answered_searches += 1;
                     response.used_relaxed_retry = answered_searches == 2;
-                    if body.get("knowledge").is_none()
-                        && let Some(results) =
-                            data.get_mut("results").and_then(Value::as_object_mut)
-                    {
-                        results.remove("knowledge");
-                    }
                     response.executed_query = body["query"].as_str().map(str::to_owned);
 
                     response.data = data;
@@ -1019,9 +1013,10 @@ impl ReflexRuntime {
                         break;
                     };
                     if ["web", "news", "knowledge"].iter().any(|key| {
-                        results[*key]
-                            .as_array()
-                            .is_some_and(|items| !items.is_empty())
+                        (*key != "knowledge" || body.get("knowledge").is_some())
+                            && results[*key]
+                                .as_array()
+                                .is_some_and(|items| !items.is_empty())
                     }) {
                         break;
                     }

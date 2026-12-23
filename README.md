@@ -4,7 +4,7 @@ Give your agent two tools. **`you-search`** selects whole passages from one quer
 
 **One encoder can serve different callers.** Tell Reflex which language model is using the tools, and it can adjust how it scores extracted evidence for that model. No extra LLM call or per-user history is required. [Why the caller matters](#why-the-caller-matters).
 
-**SDK 1.0.1 pairs with model 1.0.0.** The SDK handles retrieval and local inference. Your application controls follow-up calls, budgets and citations. For unmodified responses, use the [You.com APIs](https://you.com/docs).
+**SDK 2.0.0 pairs with model 1.0.0.** The SDK handles retrieval and local inference. Your application controls follow-up calls, budgets and citations. For unmodified responses, use the [You.com APIs](https://you.com/docs).
 
 [Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Optional you-web skill](skills/you-web/SKILL.md)
 

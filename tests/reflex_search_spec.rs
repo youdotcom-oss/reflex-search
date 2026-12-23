@@ -427,6 +427,9 @@ fn ffi_search_plans_one_request_and_reduces_one_response() {
         json!([]),
         json!({}),
         json!({"data":null}),
+        json!({"data":{"results":{}}}),
+        json!({"data":{"results":{"other":[]}}}),
+        json!({"data":{"results":{"web":[],"news":null}}}),
         json!({"branch_idx":0,"data":{}}),
     ] {
         let output = call("search_reduce", json!({"state":state,"response":invalid}));
