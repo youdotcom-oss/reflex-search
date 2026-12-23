@@ -75,6 +75,33 @@ fn assert_all_properties_described(schema: &Value, path: &str) {
 }
 
 #[test]
+fn mcp_output_schemas_use_portable_nonnegative_integer_constraints() {
+    let tools = project_tool_contracts(ToolProjection::Mcp, true);
+    let tools = tools.as_array().unwrap();
+    let output = |name| &tools.iter().find(|tool| tool["name"] == name).unwrap()["outputSchema"];
+    let knowledge = output("you-search")["properties"]["evidence"]["items"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|branch| branch["properties"]["kind"]["const"] == "knowledge")
+        .unwrap();
+    let extract = output("you-extract");
+    for field in [
+        &knowledge["properties"]["data"]["anyOf"][0]["properties"]["total_rows"],
+        &extract["properties"]["documents_requested"],
+        &extract["properties"]["documents_meeting_intent"],
+    ] {
+        assert_eq!(field["type"], "integer", "{field}");
+        assert_eq!(field["minimum"], 0, "{field}");
+        assert!(field.get("format").is_none(), "{field}");
+    }
+    assert_eq!(
+        extract["properties"]["results"]["items"]["properties"]["intent_match_score"]["format"],
+        "double"
+    );
+}
+
+#[test]
 fn projects_all_four_wire_formats_with_complete_input_and_output_descriptions() {
     for c in canonical_tool_contracts(true) {
         assert!(

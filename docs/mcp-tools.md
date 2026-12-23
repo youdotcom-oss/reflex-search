@@ -1,6 +1,6 @@
 # MCP tool input and output schemas
 
-These are the Reflex Search SDK's MCP tools, not the upstream REST request and response shapes. The same contract applies over stdio and over HTTP when the server embeds this SDK.
+These are the Reflex Search SDK's MCP tools, not the upstream REST request and response shapes. The reference stdio server and HTTP servers that expose this SDK's canonical tool definitions use the same schemas. Validate against the definitions advertised by the server you're calling.
 
 **Get the exact JSON Schemas from `tools/list`.** For each tool, register its `description` and `inputSchema` with the model. Use its `outputSchema` to validate successful `structuredContent`, not the text projection or the entire MCP response. A Rust server can get these same definitions without a running server via [`project_tool_contracts(ToolProjection::Mcp, false)`](../src/tool_specs.rs). The field tables below explain how to use those schemas; the server's advertised schemas and SDK validation govern actual calls.
 

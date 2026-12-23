@@ -125,15 +125,15 @@ fn inline_and_flatten_node(val: &mut Value, defs: &Map<String, Value>, strip_nul
             for v in map.values_mut() {
                 inline_and_flatten_node(v, defs, strip_nulls);
             }
+            // Strict validators can reject Rust integer formats on inputs and outputs.
+            // Keep the portable type and bounds; null handling is independent.
+            if matches!(
+                map.get("format").and_then(Value::as_str),
+                Some("uint8" | "uint16" | "uint32" | "uint64" | "uint" | "int32" | "int64")
+            ) {
+                map.remove("format");
+            }
             if strip_nulls {
-                if let Some(fmt_s) = map.get("format").and_then(Value::as_str)
-                    && matches!(
-                        fmt_s,
-                        "uint8" | "uint16" | "uint32" | "uint64" | "uint" | "int32" | "int64"
-                    )
-                {
-                    map.remove("format");
-                }
                 if let Some(Value::Array(ta)) = map.get("type").cloned() {
                     let non_null: Vec<Value> = ta
                         .into_iter()
