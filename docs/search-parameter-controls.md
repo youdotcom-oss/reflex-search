@@ -1,8 +1,8 @@
 # Search Parameter Controls
 
-Put per-query controls beside `query` and `intent`. The host can override them for one call including retries. Resend persistent preferences on each call.
+Start with `query` and `intent` alone. This requests five results per section, highlights, and standard licensed knowledge where available. Add per-query options only when the task calls for them: `freshness` for recent material, `knowledge.mode: "pro"` for people or company lists, or a `site:` filter when you know the source. Use [`you-extract`](mcp-tools.md#you-extract) when you have a URL and need more detail.
 
-For a remote server inspect `tools/list` first. Reflex requires both `query` and `intent`. A `query` alone does not identify the [Reflex Search contract](integration-guide.md).
+**Use host controls for policy, not search strategy.** For example, enforce SafeSearch, a locale, or `knowledge.mode: "off"` outside model arguments. Overrides apply to the current call and its relaxed retry, not the conversation; resend persistent policy on every call. On a remote server, use only controls the operator advertises and authorizes.
 
 ## Example: apply one policy to two searches
 
@@ -48,10 +48,9 @@ These fields belong directly in `arguments`, not in overrides.
 | Field | Use |
 | --- | --- |
 | `query` | Required search phrase. Up to 50 words and 400 characters after operator normalization. |
+| `intent` | Required evidence objective. Describe the fact or distinction the results should establish. |
 | `freshness` | `day`, `week`, `month`, `year` or `YYYY-MM-DDtoYYYY-MM-DD`. |
 | `offset` | Page offset, 0–9. Skips `offset × count` results using the effective count. |
-
-`intent` describes what the evidence must establish. It is not a host override.
 
 ### Hybrid: model or host
 
@@ -67,7 +66,7 @@ A trusted host value takes precedence over the model's value.
 | `safesearch` | `off`, `moderate` or `strict`. | `X-Search-Safesearch` |
 | `crawl_timeout` | 1–60 seconds, default 10. Forwarded only for `full_page`. | `X-Search-Crawl-Timeout` |
 
-`full_page` changes what Reflex retrieves upstream. The model still receives selected passages, not a full document. Use `you-extract` for focused passages or the raw API for complete content.
+`full_page` changes what Reflex retrieves upstream; it can add crawl work without returning entire documents to the model. Prefer highlights and targeted extraction for ordinary research. Use the raw API for complete content.
 
 ### Host-only structured fields
 
@@ -82,15 +81,15 @@ These fields appear in the override schema, not the model's input schema.
 
 ## Connect the host
 
-1. **MCP:** Read `you-search.inputSchema` from `tools/list` for model arguments. Read the tool's `_meta["com.you.com/search"].schema` for host settings, including supported language and country codes. Send the values, not the schema, in `params._meta` as above.
-2. **Embedded SDK:** Set `ExecuteContext.search_overrides` in Rust or `context.search_overrides` in a C ABI execution request. Use the same object as the value of `com.you.com/search`.
-3. **HTTP integration:** If supported by the service, pass trusted `X-Search-*` headers through `ExecuteAuth::Detailed.headers` (`auth.headers` in JSON). Use comma-separated domain names in headers and arrays in JSON. Stdio has no HTTP headers.
+1. **Discover:** Read `you-search.inputSchema` from `tools/list` for model arguments. The separate tool `_meta["com.you.com/search"].schema` describes host controls, including supported language and country codes. Don't register the override schema with the model.
+2. **Send from a trusted MCP host:** Put the override values (not the schema) in `tools/call` → `params._meta["com.you.com/search"]`, as in the example. The reference stdio server maps this object to `ExecuteContext.search_overrides`.
+3. **Apply in your server:** Set `ExecuteContext.search_overrides` in Rust or `context.search_overrides` in the C ABI. A remote server can also map authorized `X-Search-*` headers to `ExecuteAuth::Detailed.headers` (`auth.headers` in JSON); this is an opt-in host decision, not a requirement for remote MCP. Use comma-separated domains in headers and arrays in JSON. Stdio has no HTTP headers.
 
-**Trusted HTTP headers win over MCP metadata or SDK context, then model arguments, then defaults.**
+**Precedence:** trusted HTTP overrides → the host's SDK context (including authorized MCP metadata mapped into it) → model arguments → defaults. Top-level host fields replace their model counterparts; `knowledge.mode` and `knowledge.count` merge field by field. Validate the effective combination: e.g. `count: 100` is invalid in highlights mode. A host override to `highlights` or `none` clears a model's `extraction_source`.
 
 ## Avoid common integration mistakes
 
-- **Visibility is not enforcement.** An override does not hide a hybrid field. To offer fewer model controls, narrow the schema shown to the model and validate generated arguments against that subset before dispatch. Never promote model arguments or untrusted client headers into trusted overrides.
-- **Check inline filters.** `site:`, `lang:` and `loc:` can express preferences inside `query`. Explicit host values replace the corresponding derived filters. Search filters do not authorize URLs for `you-extract`; enforce access policy separately.
+- **Visibility is not enforcement.** An override does not hide a hybrid field. To offer fewer model controls, narrow the schema shown to the model and validate generated arguments against that subset before dispatch. Remote servers must authorize metadata and headers before applying them: `_meta` is outside model arguments, but it is not proof of trust.
+- **Check inline filters.** `site:`, `lang:` and `loc:` can express preferences inside `query`. Explicit host values replace the corresponding derived filters; an empty host include list clears query-derived includes. `filetype:.pdf` is normalized to `filetype:pdf` in the query. Search filters do not authorize URLs for `you-extract`; enforce access policy separately.
 - **Check domain conflicts.** Each list accepts up to 500 domains. Includes (including effective `site:` filters) conflict with exclusions or boosts.
 - Inspect warnings and tool errors independently for each call.

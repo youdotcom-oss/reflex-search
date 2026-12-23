@@ -1,26 +1,24 @@
 # `reflex-mcp-stdio`
 
-Thin, self-contained Rust Model Context Protocol (`stdio`) reference server built on [`reflex-search`](../../README.md) (`ReflexRuntime`) and [`modelcontextprotocol/rust-sdk` (`rmcp` `3.12`)](https://github.com/modelcontextprotocol/rust-sdk).
+The local MCP server for [`reflex-search`](../../README.md). An MCP client launches it as a subprocess over stdio. To serve clients over HTTP, [embed the SDK in a remote MCP server](../../docs/integration-guide.md#build-a-remote-mcp-server) instead.
 
-Serves:
-- **`you-search`** — send `query` and `intent`. Discover trusted search overrides under `tools/list` → `_meta["com.you.com/search"]`.
-- **`you-extract`** — submit `requests` with a URL and `document_intent` per page or PDF. Use the returned passages and URLs for attribution. See the [request examples](../../README.md#search-then-read-only-if-needed).
-- **`you-calibrate`** — returns a user-held custom adapter when calibration passes
-- **`reflex://adapters/*`** — lists built-in adapters, including `identity` and caller presets
+`tools/list` returns the SDK's canonical input and output schemas. The [tool reference](../../docs/mcp-tools.md) shows how to call `you-search` and `you-extract` and interpret their responses. The server also exposes `you-calibrate` for trusted workflows, built-in adapter resources, and optional [you-web](../../skills/you-web/SKILL.md) and [you-calibrate](../../skills/you-calibrate/SKILL.md) skills. Skills are discoverable via MCP and are not injected into prompts.
 
-Supply a built-in slug or the returned custom `adapter_token` in `params._meta["you/adapter"]` for that call. No adapter signing secret is required. The server's API authentication is separate.
-- **`skill://you-web/SKILL.md`** — optional [research and citation guidance](../../skills/you-web/SKILL.md) for agents
-- **`skill://you-calibrate/*`** — optional [calibration skill](../../skills/you-calibrate/SKILL.md) and supporting files
-
-Both skills are discoverable through the SEP-2640 MCP Skills Extension (`io.modelcontextprotocol/skills`) and readable as resources. They are not injected into prompts. See the [integration guide](../../docs/integration-guide.md) for SDK and remote MCP setup.
+Set per-call [search controls](../../docs/search-parameter-controls.md) in `params._meta["com.you.com/search"]` and optionally select an adapter with `params._meta["you/adapter"]`. Adapter selection is separate from API authentication.
 
 ---
 
 ## Build & Configure
 
 ```bash
-cargo build --release -p reflex-mcp-stdio
+cargo build --release --locked -p reflex-mcp-stdio
 ```
+
+Configure the client to launch `target/release/reflex-mcp-stdio` by absolute path. Inject `YDC_API_KEY` through the client's environment or secret configuration; never put it in a tool argument. See the [README quickstart](../../README.md#run-locally-over-stdio) for a sample client configuration.
+
+At startup the server downloads missing [checkpoint files](https://huggingface.co/youdotcom/reflex-search) and verifies SHA-256 digests. The default directory is `~/.cache/youdotcom/reflex-search/v1.0.0`. Set `S1_ARTIFACT_DIR` for preinstalled weights or `REFLEX_DISABLE_S1=1` to explicitly select lexical extraction.
+
+### Optional CPU tuning
 
 On Linux ARM64, opt in to the [KleidiAI BF16 kernel](../../vendor/kleidiai/README.md) with a C compiler that supports `-march=armv8.2-a+bf16`:
 
@@ -40,34 +38,10 @@ This keeps the checkpoint and INT8 codes unchanged. The runtime expands one weig
 
 For CPU sizing, leave `RAYON_NUM_THREADS` unset to use Rayon's available parallelism and the encoder's size-dependent pools. Set a positive `RAYON_NUM_THREADS` to pin the pool size instead (not CPU affinity). In a pod, size the pool against the process CPU quota and affinity, not the node's total core count. If multiple server processes share the quota, allow for all of them. `SYSTEM_ONE_THREADS` is not a Reflex setting.
 
-At startup the server downloads missing [checkpoint files](https://huggingface.co/youdotcom/reflex-search) and verifies SHA-256 digests. The default directory is `~/.cache/youdotcom/reflex-search/v1.0.0`. Set `S1_ARTIFACT_DIR` for local weights or `REFLEX_DISABLE_S1=1` to explicitly select lexical extraction.
+### Optional adapter defaults
 
-### Search and extraction
-
-Run the server without mode flags. Issue independent searches in parallel. Each requests five results by default and returns selected whole passages in upstream web order. Pass only the compact search text to the model. For focused reads, send one to six `requests`, each with `url` and `document_intent`. See the [integration guide](../../docs/integration-guide.md).
-
-Compatible reads of one document within a single batch share a fetch, but keep separate results, intents and citation anchors. Different fetch controls or query strings stay separate. `you/reflex.coalesced_requests` counts avoided duplicate requests when present; `pages_extracted` counts successful result slots, not billed fetches. Use `you/usage.billed` for reported upstream usage. Sans-I/O Rust hosts should dispatch `ExtractPlanState::fetch_slots()` rather than every slot.
-
-### Example `mcp.json`
-
-```json
-{
-  "mcpServers": {
-    "you": {
-      "command": "/path/to/reflex-search/target/release/reflex-mcp-stdio",
-      "env": {
-        "YDC_API_KEY": "${YDC_API_KEY}"
-      }
-    }
-  }
-}
-```
-
-Optional environment variables:
-- `REFLEX_ADAPTER_PRESET`: model slug (e.g., `"glm-5.4"`, `"qwen3.8-flash"`, `"identity"`)
-- `REFLEX_ADAPTER`: optional host-wide adapter override. Leave unset for request-scoped selection.
-
-- `S1_ARTIFACT_DIR`: custom path to a `youdotcom/reflex-search` checkpoint directory
+- `REFLEX_ADAPTER_PRESET`: default built-in slug (e.g., `glm-5.4` or `identity`).
+- `REFLEX_ADAPTER`: default custom adapter token. Leave unset to pass tokens per request instead.
 
 ---
 
