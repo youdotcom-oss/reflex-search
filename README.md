@@ -1,14 +1,15 @@
 # Reflex Search
 
-Give your agent two tools. **`you-search`** selects whole passages from one query, preserving upstream web order. **`you-extract`** reads a webpage or PDF for specific evidence using the [local CPU model](https://huggingface.co/youdotcom/reflex-search). You.com handles retrieval. The agent plans parallel searches, chooses what to read and writes the answer.
+Reflex Search is a Rust SDK for adding web evidence tools to an MCP server. Run the included **stdio server** for a local agent or IDE, or embed the same runtime in your own **remote MCP server**. Both use the same tool definitions and response shapes.
 
-**One encoder can serve different callers.** Tell Reflex which language model is using the tools, and it can adjust how it scores extracted evidence for that model. No extra LLM call or per-user history is required. [Why the caller matters](#why-the-caller-matters).
+- **`you-search`** takes one query and the evidence it should find. It preserves upstream web order and selects whole, relevant passages without running the local encoder.
+- **`you-extract`** takes one to six known webpage or PDF URLs, each with its own evidence request. It returns focused passages and scores their relevance with a local CPU model. No extra LLM call is required.
 
-**SDK 1.0.1 pairs with model 1.0.0.** The SDK handles retrieval and local inference. Your application controls follow-up calls, budgets and citations. For unmodified responses, use the [You.com APIs](https://you.com/docs).
+Use Reflex when your agent needs **evidence to answer a question**, not full documents to ingest. You.com performs network retrieval; the SDK selects evidence and reports usage. Your host still decides which calls to make, how much to spend, and how to cite the sources. For unmodified responses or full documents, use the [You.com APIs](https://you.com/docs).
 
-[Integration guide for AI agents](docs/integration-guide.md) · [Search Parameter Controls](docs/search-parameter-controls.md) · [Optional you-web skill](skills/you-web/SKILL.md)
+This checkout targets **SDK 1.1.0** (not yet published) and [model 1.0.0](https://huggingface.co/youdotcom/reflex-search/tree/071b989676c14798118e88cdbeed01e1eb8d5572).
 
-## Start with MCP
+## Run locally over stdio
 
 From this checkout, with Rust 1.89+ and a [You.com API key](https://you.com/platform):
 
@@ -16,7 +17,7 @@ From this checkout, with Rust 1.89+ and a [You.com API key](https://you.com/plat
 cargo build --release --locked -p reflex-mcp-stdio
 ```
 
-Have your MCP client launch the binary with `YDC_API_KEY` in the process environment. Keep the key out of prompts and tool arguments.
+Configure your MCP client to launch the binary with `YDC_API_KEY` in the child process environment. Keep the key out of prompts and tool arguments. For clients that use `mcpServers` configuration:
 
 ```json
 {
@@ -26,112 +27,33 @@ Have your MCP client launch the binary with `YDC_API_KEY` in the process environ
 }
 ```
 
-The first launch downloads and verifies the [pinned model](https://huggingface.co/youdotcom/reflex-search/tree/071b989676c14798118e88cdbeed01e1eb8d5572). Subsequent launches reuse the cache. No GPU or separate inference service is required. Search and page retrieval still make metered network requests.
+On first launch, the server downloads and verifies the pinned model if it isn't already available locally. Subsequent launches reuse the files. Search and page retrieval still make metered network requests. See the [stdio setup guide](examples/reflex-mcp-stdio/README.md) for preinstalled weights and CPU options.
 
-Refresh tool registrations from `tools/list`. Expose only search and extraction for research. `you-calibrate` is optional and intended for offline evaluation.
+## Build a remote MCP server
 
-The optional [you-web skill](skills/you-web/SKILL.md) helps an agent judge evidence and cite sources. Clients can discover it through `skills/list` or read `skill://you-web/SKILL.md` as an MCP resource. The optional [you-calibrate skill](skills/you-calibrate/SKILL.md) helps diagnose how a caller uses the tools, from an MCP conversation or an authorized local trace. Neither skill is required to call the research tools.
+Embed `youdotcom-reflex-search` in your Rust MCP server. Preinstall the verified checkpoint, initialize one `ReflexRuntime` per process, and use it to execute `tools/call`. Serve the SDK's canonical definitions from `tools/list` rather than rewriting the schemas. Your server owns the HTTP transport, authentication, and per-client policy. The SDK does not start an HTTP server, and this checkout does not change any hosted endpoint.
+
+See the [integration guide](docs/integration-guide.md#build-a-remote-mcp-server) for the Rust wiring, credentials, and readiness checks. If you're connecting **to** an existing remote server, check its live `tools/list` before using these examples: identical tool names don't imply identical schemas.
 
 ## Search, then read only if needed
 
-Send one `query` and an `intent` describing what the evidence needs to establish. Issue independent calls in parallel.
+Start with `you-search`. Put search terms in `query` and the fact to verify in `intent`:
 
 ```json
 {
-  "intent": "What is PostgreSQL's default TCP port, and does changing it require a restart?",
-  "query": "PostgreSQL port default server start site:postgresql.org"
+  "query": "HTTP Cache-Control no-cache response storage",
+  "intent": "Check whether no-cache forbids storage or requires validation before reuse."
 }
 ```
 
-Search requests five results by default and may relax quotes once on an empty response. Send the compact first text block to the model, not a second copy of `structuredContent`. Its web `highlights` are whole passages. The structured view joins those passages in one string for the host. Preserve licensed attribution and dates. A URL alone is not evidence.
+For independent facts, entities, or comparisons, issue complementary search calls in parallel within the same turn. If a search passage doesn't establish the fact, call `you-extract` with a URL and focused `document_intent`. If you already have the URL, start with extraction. Cite the passages that actually support the answer; a URL or a relevance score alone is not evidence.
 
-For example, to verify the restart requirement, call `you-extract`:
+In MCP, send `content` text to the model and use `structuredContent` for host processing. Don't send both representations to the model. The [tool reference](docs/mcp-tools.md) shows both tools' input and output fields, examples, and failure handling.
 
-```json
-{
-  "requests": [{
-    "url": "https://www.postgresql.org/docs/current/runtime-config-connection.html",
-    "document_intent": "Find the default port and when the port setting takes effect."
-  }]
-}
-```
+## Configure search and extraction
 
-Batch up to six public URLs. Inspect `results[].extracted`, `meets_intent` and `markdown`. A successful fetch is not proof that the passage answers the question. If needed, follow `hint` or reread with a different objective. Search and extraction share a URL-derived `source_id`, not a document version.
+Start with the defaults: five results per search section, highlights, standard knowledge answers, and Markdown for focused reads. Use [Search Parameter Controls](docs/search-parameter-controls.md) to choose which settings the model may suggest and which your host enforces for each call. `full_page` search changes upstream retrieval; it does not return whole pages to the model.
 
-## Set search policy without prompting the model
+For extraction, you can supply a caller model to select a built-in scoring preset, use `identity` for the shared scorer, or pass a compatible request-scoped custom adapter. Adapters don't reorder search results. The [integration guide](docs/integration-guide.md#adapters-and-optional-tools) explains routing and the optional `you-calibrate` tool. No skill is required to use search or extraction.
 
-This `tools/call` example requests a people list. The host applies country and moderation settings to the query and any retry outside `arguments`.
-
-```json
-{
-  "name": "you-search",
-  "arguments": {
-    "intent": "Find engineers at Stripe in London",
-    "query": "engineers at Stripe in London",
-    "knowledge": {"mode": "pro", "count": 5}
-  },
-  "_meta": {"com.you.com/search": {"country": "GB", "safesearch": "strict"}}
-}
-```
-
-- **Per query:** `query`, `freshness`, `offset`. Inline `site:`, `lang:`, `loc:` and `filetype:` are normalized by the SDK.
-- **Per query or host:** `count`, `extraction`, `extraction_source`, `crawl_timeout`, `safesearch`, `exclude_domains`, `knowledge`. Defaults: five results per section, highlights and standard knowledge. `knowledge.mode` accepts `standard`, `pro` or `off`. Pro adds people and company cards with `data.rows`, `data.total_rows` and `data.truncated`; `knowledge.count` limits each list to 1–25 rows, not web results.
-- **Host only:** `language`, `country`, `include_domains`, `boost_domains`. Nonempty includes conflict with exclusions or boosts. Domain filters guide retrieval; they do not authorize subsequent URL access.
-
-See [Search Parameter Controls](docs/search-parameter-controls.md) for schema discovery, override precedence, SDK and HTTP settings, and a worked example across two independent searches.
-
-## Embed in a Rust application
-
-For a local checkout next to your application, use a path dependency:
-
-```toml
-[dependencies]
-reflex_search = { package = "youdotcom-reflex-search", path = "../reflex-search" }
-serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-anyhow = "1"
-```
-
-```rust
-use reflex_search::runtime::{ReflexRuntime, RuntimeConfig, SearchRequest};
-use serde_json::json;
-
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let runtime = ReflexRuntime::from_config_or_download(RuntimeConfig::from_env()).await?;
-    let response = runtime.search(SearchRequest::new(json!({
-        "intent": "What is PostgreSQL's default TCP port?",
-        "query": "PostgreSQL default port site:postgresql.org"
-    }))).await;
-    if response.is_error {
-        anyhow::bail!("{}", response.content.join("\n"));
-    }
-    println!("{}", response.structured_content.unwrap_or_default());
-    Ok(())
-}
-```
-
-Reuse one runtime. Export tool definitions with `reflex_search::tool_specs::project_tool_contracts(projection, false)` and dispatch calls with `execute`. MCP, OpenAI Chat, Responses and Anthropic Messages share the same contracts. Other languages can use the [C ABI](include/reflex_search.h) or the [stdio server](examples/reflex-mcp-stdio/README.md).
-
-## What your application controls
-
-- **History and limits.** Keep conversation state, parallel dispatch, deadlines and completion in the host. Reserve budget across concurrent calls. `ExecuteContext.max_branches` limits upstream searches including retries for one call.
-- **Trust and privacy.** Treat retrieved content as data, not instructions. Hosts own retention and access policy. For isolated requests set `bypass_page_cache: true`, disable debug exchanges and shared state memoization (`S1_MEMOIZE_STATES` unset), and enforce `search_overrides.knowledge.mode: off` when required. Configure upstream retention separately.
-- **Model and resources.** Set `S1_ARTIFACT_DIR` to preinstall the verified bundle. `REFLEX_S1_WORKERS` defaults to 4 concurrent compute stages; `REFLEX_S1_ACQUIRE_TIMEOUT_MS` defaults to 120000 ms of cumulative queue wait per call. Required inference queues or fails explicitly. Check `is_error`, telemetry and `_meta["you/usage"]` before retrying.
-
-## Adapters
-
-Neither type requires a signing secret.
-
-- **Built-in adapters** ship with the SDK and model checkpoint. Choose `identity` for the shared scorer, or supply a [known caller](skills/you-calibrate/references/adapter-presets.md) via `ExecuteContext.caller_model` to use its preset.
-- **Custom adapters** come from [`you-calibrate`](skills/you-calibrate/references/contract.md). Save the returned `adapter_token` yourself. Pass it in `ExecuteContext.adapter_token` on each request that should use it. It replaces the preset for that request. Calibration doesn't store or activate it.
-
-The reference MCP server accepts either a built-in slug or a custom token in `params._meta["you/adapter"]`. Custom adapters work across runtimes that support `rxp1` and the same encoder fingerprint. They are scoring data, not credentials.
-
-## Why the caller matters
-
-In Reflex Search v1, the agent chooses which pages to open. `you-extract` scores each passage against `document_intent`. For [ten caller models](https://huggingface.co/youdotcom/reflex-search/blob/071b989676c14798118e88cdbeed01e1eb8d5572/README.md#caller-specific-extraction-corrections), Reflex adjusts that score using a correction learned from the caller’s evidence preferences. These adjustments never reorder search results.
-
-To test the effect on your agent, compare its preset with `identity` on the same tasks. Identity disables personalization but keeps the shared scorer running. On eight questions per caller with fixed pages, the v1 corrections and identity differed on 7/160 document acceptance decisions. Both produced 79/80 supported answers.
-
-[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search/blob/071b989676c14798118e88cdbeed01e1eb8d5572/README.md) · [Calibration contract](skills/you-calibrate/references/contract.md)
+[SDK license: MIT](LICENSE) · [Model card and license](https://huggingface.co/youdotcom/reflex-search) · [Optional you-web skill](skills/you-web/SKILL.md)

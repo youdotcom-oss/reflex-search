@@ -1,11 +1,10 @@
 use reflex_search::pipeline::{
-    PlanContext, SearchPlanOutcome, UpstreamSearchBranchResponse, search_plan, search_reduce,
+    PlanContext, SearchPlanOutcome, UpstreamSearchResponse, search_plan, search_reduce,
 };
 use serde_json::json;
 
-fn plan(controls: serde_json::Value, sub: serde_json::Value) -> SearchPlanOutcome {
+fn plan(controls: serde_json::Value, mut args: serde_json::Value) -> SearchPlanOutcome {
     let ctx = serde_json::from_value(json!({"search_overrides":controls})).unwrap();
-    let mut args = sub;
     args["intent"] = json!("Find filings");
     search_plan(None, args, ctx)
 }
@@ -45,7 +44,7 @@ fn reject_invalid_effective_settings_before_dispatch() {
         panic!()
     };
     assert_eq!(
-        state.branches[0].primary_body,
+        state.primary_body,
         json!({"language":"EN","query":"filings","count":100,"exclude_domains":["a.com"],"boost_domains":["b.com"]})
     );
 }
@@ -61,8 +60,10 @@ fn host_off_wins_over_pro_on_primary_and_retry() {
     ) else {
         panic!()
     };
-    let b = &state.branches[0];
-    for body in [&b.primary_body, b.relaxed_fallback_body.as_ref().unwrap()] {
+    for body in [
+        &state.primary_body,
+        state.relaxed_fallback_body.as_ref().unwrap(),
+    ] {
         assert!(body.get("knowledge").is_none());
     }
 }
@@ -74,18 +75,18 @@ fn host_controls_reach_every_primary_and_relaxed_request() {
     let SearchPlanOutcome::Ready { state } = search_plan(None, args, ctx) else {
         panic!("invalid plan")
     };
-    assert_eq!(state.branches.len(), 1);
-    for b in &state.branches {
-        for body in [&b.primary_body, b.relaxed_fallback_body.as_ref().unwrap()] {
-            assert_eq!(body["count"], 60);
-            assert_eq!(body["language"], "EN-GB");
-            assert_eq!(body["country"], "GB");
-            assert_eq!(body["include_domains"], json!(["example.org"]));
-            assert_eq!(body["knowledge"], json!({"mode":"pro","count":2}));
-            assert_eq!(body["safesearch"], "strict");
-            assert_eq!(body["extraction"]["extraction_source"], "blend");
-            assert_eq!(body["crawl_timeout"], 22);
-        }
+    for body in [
+        &state.primary_body,
+        state.relaxed_fallback_body.as_ref().unwrap(),
+    ] {
+        assert_eq!(body["count"], 60);
+        assert_eq!(body["language"], "EN-GB");
+        assert_eq!(body["country"], "GB");
+        assert_eq!(body["include_domains"], json!(["example.org"]));
+        assert_eq!(body["knowledge"], json!({"mode":"pro","count":2}));
+        assert_eq!(body["safesearch"], "strict");
+        assert_eq!(body["extraction"]["extraction_source"], "blend");
+        assert_eq!(body["crawl_timeout"], 22);
     }
 }
 
@@ -95,7 +96,7 @@ fn effective_controls_distinguish_same_text_and_respect_host_policy() {
         let SearchPlanOutcome::Ready { state } = plan(ctx, json!({"query":q})) else {
             panic!()
         };
-        state.branches[0].q_hash.clone()
+        state.q_hash.clone()
     };
     let (a, b) = ("Acme loc:de", "Acme loc:us");
     assert_ne!(key(a, json!({})), key(b, json!({})));
@@ -109,15 +110,14 @@ fn effective_controls_distinguish_same_text_and_respect_host_policy() {
 fn pro_lists_survive_the_first_search_and_reduction() {
     let args = json!({"intent":"Find people and companies in Oslo","query":"engineers in Oslo","knowledge":{"mode":"pro","count":2}});
     let SearchPlanOutcome::Ready { state } = search_plan(None, args, PlanContext::default()) else {
-        panic!("Pro must work on round one")
+        panic!("Pro search rejected")
     };
     assert_eq!(
-        state.branches[0].primary_body["knowledge"],
+        state.primary_body["knowledge"],
         json!({"mode":"pro","count":2})
     );
     let data = json!({"rows":[{"name":"Example","city":"Oslo"}],"total_rows":3,"truncated":true});
-    let response = UpstreamSearchBranchResponse {
-        branch_idx: state.branches[0].branch_idx,
+    let response = UpstreamSearchResponse {
         executed_query: None,
         used_relaxed_retry: false,
         calls_made: 1,
@@ -131,7 +131,7 @@ fn pro_lists_survive_the_first_search_and_reduction() {
             {"type":"people","title":"Oslo","data":data}
         ]}}),
     };
-    let wire = search_reduce(None, *state, &[response]);
+    let wire = search_reduce(*state, &response);
     let text: serde_json::Value = serde_json::from_str(&wire.content[0]).unwrap();
     let result = wire.structured_content.unwrap();
     for (i, card) in text["evidence"].as_array().unwrap().iter().enumerate() {

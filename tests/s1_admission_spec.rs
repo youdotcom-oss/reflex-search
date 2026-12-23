@@ -1,4 +1,4 @@
-//! Mutation-tested S1 admission tests (v0.5.10 follow-up).
+//! Encoder admission and concurrency tests.
 //!
 //! Each test names the core behaviour it guards; deleting/stubbing the corresponding line in
 //! `src/runtime.rs` makes it fail. Requires cached v1.0.0 weights (skips otherwise, like the other
@@ -144,7 +144,7 @@ async fn atomic_search_skips_admission_but_extraction_still_requires_the_residen
         .await;
     assert!(!result.is_error, "{:?}", result.content);
     assert_eq!(result.telemetry.searches_used, 1);
-    assert!(result.telemetry.s1_plan.is_none() && result.telemetry.s1_reduce.is_none());
+    assert!(result.telemetry.s1_reduce.is_none());
     assert_eq!(result.meta.unwrap()["you/reflex"]["used_s1"], false);
     let request = || {
         ExecuteRequest::new(
@@ -167,7 +167,11 @@ async fn atomic_search_skips_admission_but_extraction_still_requires_the_residen
         ..Default::default()
     });
     let extracted = atomic.execute(read).await;
-    assert_eq!(extracted.meta.unwrap()["you/reflex"]["used_s1"], true);
+    let meta = &extracted.meta.unwrap()["you/reflex"];
+    assert_eq!(meta["used_s1"], true);
+    let perf = extracted.telemetry.s1_reduce.unwrap();
+    assert_eq!(meta["s1_stages"], json!({"reduce":perf}));
+    assert_eq!(meta["s1_forward_passes"], perf.stats.total_passes());
     assert!(
         !extracted.structured_content.unwrap()["warnings"]
             .as_array()
@@ -324,7 +328,7 @@ async fn resident_runtime_shares_warm_engine_and_admission_across_callers() {
 }
 
 /// FINDING 1 invariant: while upstream requests are in flight, ALL S1 permits are free.
-/// Fails if a permit is held across the HTTP fan-out (the v0.5.9 bug / finding-1 mutation).
+/// Fails if a permit is held across the upstream HTTP requests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn permits_free_during_upstream_flight() {
     let Some(dir) = weights_dir() else { return };
@@ -349,7 +353,7 @@ async fn permits_free_during_upstream_flight() {
     }
     assert!(
         mock.in_flight.load(Ordering::SeqCst) >= want,
-        "all fan-outs should be in flight"
+        "all requests should be in flight"
     );
 
     // CORE INVARIANT: no permit held during network wait.
@@ -439,7 +443,7 @@ async fn zero_budget_never_waits_but_takes_free_permit() {
 
 /// REGRESSION 1: network time is NOT charged to the wait budget. With a slow upstream (~1 s) and a
 /// 300 ms budget but free permits, reduce still ranks with S1 (flag false). Fails if the budget is a
-/// wall-clock deadline set at call start (the v0.5.11 bug).
+/// wall-clock deadline set at call start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_upstream_free_permits_still_score_extraction() {
     let Some(dir) = weights_dir() else { return };
@@ -457,7 +461,7 @@ async fn slow_upstream_free_permits_still_score_extraction() {
     }
     assert!(
         mock.in_flight.load(Ordering::SeqCst) >= 1,
-        "fan-out in flight"
+        "HTTP request in flight"
     );
     assert_eq!(
         rt.s1_available_permits(),
@@ -559,14 +563,14 @@ async fn extract_plan_takes_no_permit() {
         .await;
     assert!(r.is_error && r.structured_content.is_none());
     assert_eq!(r.telemetry.extract_urls_used, 1);
-    assert!(r.telemetry.s1_plan.is_none());
+    assert!(r.telemetry.s1_reduce.is_none());
     assert!(
         t0.elapsed() < Duration::from_secs(3),
         "extract plan must not wait for a permit"
     );
 }
 
-/// CHANGE D: extract_reduce scoring does NOT hold the page_cache lock. Holding the lock externally
+/// Extraction scoring must not hold the page cache lock. Holding the lock externally
 /// while a no-cache-write extract_reduce runs must still complete (scoring is lock-free). Fails
 /// (deadlock/timeout) if scoring is performed under the cache mutex.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -622,11 +626,8 @@ async fn extract_reduce_scoring_does_not_hold_cache_lock() {
     assert!(!res.is_error);
 }
 
-/// BACKWARD COMPAT: the pre-v0.5.10 `extract_reduce(&mut PublicPageLru)` signature still works (the
-/// runtime uses `extract_reduce_shared(&Mutex)` for lock-free scoring). Fails if the old `&mut`
-/// signature is removed.
 #[test]
-fn extract_reduce_old_mut_signature_still_works() {
+fn extract_reduce_accepts_a_caller_owned_page_cache() {
     use reflex_search::page_cache::PublicPageLru;
     use reflex_search::pipeline::{
         ExtractPlanOutcome, PlanContext, UpstreamExtractSlotResponse, extract_plan, extract_reduce,
@@ -683,12 +684,12 @@ async fn stats_exact_concurrent_identical_and_warm() {
     for t in tasks {
         let r = t.await.unwrap();
         assert!(!r.is_error);
-        assert!(r.telemetry.s1_plan.is_none() && r.telemetry.s1_reduce.is_none());
+        assert!(r.telemetry.s1_reduce.is_none());
         assert_eq!(r.telemetry.s1_queue_ms, 0);
         assert_eq!(r.telemetry.searches_used, 1);
     }
 }
-/// CHANGE E: invalid env values are rejected by the parse helpers (and surfaced via warnings).
+/// Invalid environment values are rejected by the parse helpers.
 #[test]
 fn env_invalid_values_rejected() {
     assert!(parse_s1_workers(Some("abc")).is_err());

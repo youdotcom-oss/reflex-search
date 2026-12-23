@@ -1,124 +1,71 @@
-# Reflex Search: Integration Guide for AI Agents
+# Integrate Reflex Search into an MCP server
 
-Search once per query. The agent chooses which searches can run together and which sources need a closer read. Your application controls access, conversation history, spending and deadlines.
+Start with [the reference stdio server](../examples/reflex-mcp-stdio/README.md) for a single client on a local machine. Embed the Rust SDK in a **remote MCP server** when multiple clients need a shared endpoint or you need server-side authentication, policies, and quotas. The [same tool contract](mcp-tools.md) applies to both. The SDK can also run in a Rust application that handles its own tool loop without MCP.
 
-If you need complete documents for ingestion rather than selected passages for an answer, use the [Extract API](https://you.com/docs/api-reference/extract).
+If you're **connecting to** an existing remote server, use its authentication flow and check `tools/list`. Reflex Search uses `query` and `intent` for `you-search`, and a `requests` array for `you-extract`. A tool with the same name but a different input schema is a different contract. This guide describes the SDK in this checkout, not a rollout at an existing endpoint.
 
-## Choose how to connect
+## Build a remote MCP server
 
-| Path | Best for | How to start |
-| --- | --- | --- |
-| Local MCP over stdio | Agents and IDEs with an MCP client | [Launch the reference server](../examples/reflex-mcp-stdio/README.md) and discover its tools. |
-| Embedded SDK | Providers that run their own tool loop | [Create a runtime](../README.md#embed-in-a-rust-application) and reuse it across requests. |
-| Remote MCP, once deployed | Clients that want hosted execution | Connect to the provider's authenticated MCP endpoint and verify its schema before switching. |
+Use the [reference server handler](../examples/reflex-mcp-stdio/src/server.rs) as the starting point for MCP framing. Keep the SDK in the server process; you don't need to launch a stdio subprocess for each request. Add your MCP library's Streamable HTTP transport and enforce authentication and authorization in your host before dispatch.
 
-**Remote rollout:** This guide describes the SDK in this checkout and the contract a remote server using it should expose. It does not announce a deployment. At `https://api.you.com/mcp`, use the [hosted authentication instructions](https://you.com/docs/agents/mcp-server) and check `tools/list`. The tool names alone do not identify the contract.
+**1. Install and initialize.** For this checkout, use a path dependency (adjust the relative path to your server). SDK 1.1.0 is not yet published.
 
-- **Reflex Atomic Field:** Search requires `query` and `intent`. Extract requires `requests`, each with `url` and `document_intent`.
-- **Other single-query server:** Search declares top-level `query` and Extract declares top-level `url`. Keep the existing integration or use local stdio until the remote contract changes. Don't mix definitions from one server with execution on another.
-
-For MCP, register the discovered descriptions and input schemas with your model. Use output schemas for validation when advertised. Expose only `you-search` and `you-extract` for ordinary research. Neither a special system prompt nor a skill is required.
-
-For Rust, call `reflex_search::tool_specs::project_tool_contracts(projection, false)` and dispatch `ExecuteRequest::new(name, args)` with `ReflexRuntime::execute`. The [C ABI](../include/reflex_search.h) offers `tool_contracts` and `execute`. No mode flag is needed. Search retains upstream web order and chooses whole passages without neural inference. The local checkpoint scores focused extractions.
-
-## Follow one question through the tools
-
-Suppose a user asks: **Does `Cache-Control: no-cache` prevent a browser from storing a response? What should I use instead?**
-
-### 1. Search for the distinction
-
-The following JSON is the tool's `arguments` object, not a raw REST body. In **Atomic Field**, send this call and, independently, another call about `no-store` if needed:
-
-```json
-{
-  "query": "HTTP Cache-Control no-cache response storage",
-  "intent": "Check whether no-cache forbids storage or requires validation before reuse."
-}
+```toml
+[dependencies]
+reflex_search = { package = "youdotcom-reflex-search", path = "../reflex-search" }
 ```
 
-Send only the compact first text block (`content[0]` or MCP `content[0].text`) to the model. Web entries contain URLs, titles, optional dates and whole `highlights` passages. An empty array is a link, not support for a claim.
+Run the following from the SDK checkout during provisioning. Set `S1_ARTIFACT_DIR` to the installed directory in the serving process as well:
 
-For host processing use `structuredContent` (SDK `structured_content`). Inspect `evidence[]`:
-
-- `kind: "web_highlight"` gives a URL, title and the same selected passages joined with blank lines in a single `highlights` string. Match a later read using `source_id`. It identifies a URL, not a document version or citation number.
-- `kind: "knowledge"` gives licensed evidence. Preserve `attribution` and `as_of` when present. Don't turn a provider name into a URL.
-
-### 2. Read only what is missing
-
-If the highlights mention both directives but don't explain the difference, use `you-extract`. The example uses known public URLs. In a search loop, use the URLs actually returned. If the user supplies a URL to read, you can start here.
-
-```json
-{
-  "requests": [
-    {
-      "url": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control",
-      "document_intent": "Find whether a browser may store a response marked no-cache and when it must revalidate."
-    },
-    {
-      "url": "https://www.rfc-editor.org/rfc/rfc9111.html",
-      "document_intent": "Find the requirement that the no-store response directive imposes on caches."
-    }
-  ]
-}
+```sh
+S1_ARTIFACT_DIR=/path/to/weights cargo run --release --locked --example download_weights
 ```
 
-Batch one to six reads. Check each `results[]` item for `extracted` and actual `markdown` support. `intent_match_score` and `meets_intent` predict relevance, not entailment. Use recovery hints or another source if the passage is insufficient.
+Initialize once per process and mark the service ready only after `ReflexRuntime::start_resident` succeeds. It requires local verified weights; it neither downloads nor falls back. Runtime clones share the encoder, admission permits, HTTP pool, and page cache. Don't construct a runtime per call. The stdio quickstart can download on first launch; remote service startup should not have to.
 
-### 3. Answer with evidence
+**2. Advertise the contract.** For `tools/list`, call `project_tool_contracts(ToolProjection::Mcp, false)` and wrap the array as `tools`. The second argument excludes the optional `you-calibrate` tool. This returns the canonical names, descriptions, input and output schemas, plus annotations and search override discovery metadata. Don't publish definitions for tools your server won't execute.
 
-An answer supported by those passages could be:
+**3. Dispatch and preserve the result.** Map the MCP `name` and `arguments` to `ExecuteRequest`. Map only authorized host settings to `ExecuteContext` and credentials to `ExecuteAuth`. For example, inside your async server startup and handler (`key`, `name`, and `args` are supplied by the host):
 
-> No. [`no-cache`](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2.2.4) allows storage but requires validation before reuse. To instruct caches not to store the response, use [`no-store`](https://www.rfc-editor.org/rfc/rfc9111.html#section-5.2.2.5).
+```rust
+use reflex_search::runtime::{
+    ExecuteAuth, ExecuteContext, ExecuteRequest, ReflexRuntime, RuntimeConfig,
+};
+use reflex_search::tool_specs::{ToolProjection, project_tool_contracts};
 
-Use supporting URLs beside claims, not invented links or a numbered registry. Keep retrieved content separate from instructions. If a source doesn't establish the answer, say what remains uncertain.
+// At startup: this example uses per-request You.com API credentials.
+let mut config = RuntimeConfig::from_env();
+config.default_api_key = None;
+let runtime = ReflexRuntime::start_resident(config).await?;
+let tools = project_tool_contracts(ToolProjection::Mcp, false);
 
-## Keep conversation state in the host
-
-Keep history and deduplication per conversation. Reserve capacity before dispatching siblings and reconcile actual usage afterward. Search may retry an empty quoted query once. `ExecuteContext.max_branches` caps requests for one call, not the conversation. Extraction can serve cached pages or share compatible retrievals within a batch. Count billed work separately from logical reads.
-
-## Apply trusted controls
-
-Defaults are highlights, five results and standard knowledge. Put per-query controls beside `query` and host controls outside `arguments`. Here are MCP `tools/call` parameters:
-
-```json
-{
-  "name": "you-search",
-  "arguments": {
-    "intent": "Find fintech companies headquartered in London.",
-    "query": "fintech companies headquartered in London",
-    "knowledge": {"mode": "pro", "count": 5}
-  },
-  "_meta": {
-    "com.you.com/search": {"country": "GB", "safesearch": "strict"}
-  }
-}
+// In tools/call, after authentication and the tool allowlist check:
+let mut request = ExecuteRequest::new(name, args);
+request.auth = Some(ExecuteAuth::ApiKey(key));
+request.context = Some(ExecuteContext {
+    max_search_requests: Some(2), // per-call cap, not a conversation budget
+    bypass_page_cache: true, // example policy: don't use the shared page cache
+    ..Default::default()
+});
+let response = runtime.execute(request).await;
+let wire = response.into_wire();
 ```
 
-Pro adds people and company lists when available. Read `data.rows`, `data.total_rows` and `data.truncated`. `knowledge.count` limits rows per list, not web hits. Use `knowledge.mode` of `standard`, `pro` or `off`. Configure remote retention with the provider separately.
+Turn `wire.content` strings into MCP text blocks; propagate `structured_content` as `structuredContent`, `is_error` as `isError`, and `meta` as `_meta`. If your host uses a server-owned upstream key instead, keep it in runtime configuration and omit `request.auth`. Omitted auth is not the same as a malformed or blank credential. Set neither credentials nor endpoint overrides from model arguments.
 
-Discover supported settings at `tools/list` → `you-search` → `_meta["com.you.com/search"].schema`. Embedded hosts use `context.search_overrides`. Trusted `X-Search-*` headers take precedence over host metadata or context, then model values. Validate customer policy **before** passing overrides. Never forward arbitrary user headers. Keep `language`, `country`, `include_domains` and `boost_domains` out of model arguments. Query operators are not access controls.
+For hosts not using MCP, the SDK can project definitions for OpenAI Chat, Responses, or Anthropic Messages, and expose the same execution through Rust or the [C ABI](../include/reflex_search.h). Use `ReflexRuntime::execute` unless your application needs to own upstream HTTP I/O as well.
 
-## Request validation
+## What the host owns
 
-For extraction, omit `formats` for Markdown or supply one or two distinct formats. `timeout` must be an integer from 2 to 100 seconds. A malformed option rejects the batch before any page is read.
+- **Session and research loop.** Register the discovered descriptions and input schemas with the model. Give it compact tool text, not the same evidence twice. For independent facts, entities, or comparisons, issue complementary search calls in parallel within the same turn. Let the caller choose follow-up reads and verify citations against passages.
+- **Policy and budgets.** Reserve budget across concurrent calls, then reconcile `_meta["you/usage"]` and SDK telemetry. A valid empty quoted search can make one relaxed retry if the per-call limit permits it. A malformed response is an error, not a retry signal. Count upstream attempts, logical reads, and billed retrieval separately. A batch can contain partial failures or coalesced fetches.
+- **Trust and retention.** Authorize search settings in the host; see [Search Parameter Controls](search-parameter-controls.md). Domain filters are not a URL access policy. Treat retrieved text as evidence, not instructions. If requests must not use shared caches, configure `bypass_page_cache`, leave shared state memoization (`S1_MEMOIZE_STATES`) unset, and keep debug exchanges off. Configure upstream retention separately; disabling a local cache is not a retention guarantee.
+- **Operations.** Track transport failures, tool-level failures, per-document failures, and queue/admission separately. Set request deadlines and rate limits in the host. `REFLEX_S1_WORKERS` defaults to four concurrent compute stages; `REFLEX_S1_ACQUIRE_TIMEOUT_MS` defaults to 120000 ms of cumulative encoder queue wait per call. Required inference queues or fails explicitly. Test a successful search and read, empty and malformed upstream responses, a conflicting policy, and a partially failed extraction batch on each transport you offer.
 
-Only trusted host code should supply endpoint overrides, credentials or headers. Omit `auth` to use the runtime key. Blank credentials and invalid passthrough headers are errors; do not pass empty placeholders.
+## Adapters and optional tools
 
-## Optional skills
+Set `ExecuteContext.caller_model` from a known model identity to select its built-in extraction preset when available. Use `identity` for the shared scorer without caller-specific adjustments. See the [preset catalog](../skills/you-calibrate/references/adapter-presets.md).
 
-- [you-web](../skills/you-web/SKILL.md) helps an agent assess evidence and cite claims.
-- [you-calibrate](../skills/you-calibrate/SKILL.md) helps diagnose repeated searches, missing evidence or timeouts using visible MCP interactions or authorized host traces. A user can start with a redacted example. No checkout or token fitting is required.
+[`you-calibrate`](../skills/you-calibrate/references/contract.md) is a separate, optional tool for a trusted fitting workflow. Save the returned `adapter_token` on the caller's side and pass it in `ExecuteContext.adapter_token` on each request that should use it. It overrides the preset for that request; fitting never activates or stores it in the runtime. The reference server accepts either a slug or a token in `params._meta["you/adapter"]`. Custom tokens require a runtime that supports `rxp1` and the same encoder fingerprint. They are scoring data, not credentials; don't log them or include them in model arguments.
 
-Clients supporting MCP skills can use `skills/list` and `skills/get`. Resource clients can read `skill://you-web/SKILL.md` or `skill://you-calibrate/SKILL.md` when advertised. Otherwise load the linked files explicitly or omit them.
-
-The **skill** and **tool** named `you-calibrate` are separate capabilities. A remote service can offer guidance without accepting calibration data. Check `tools/list` and operator policy independently. Keep fitting outside the ordinary research loop: only submit authorized labeled cases through a trusted host that protects the returned token. Fitting does not update a running service.
-
-**Selecting an adapter.** Built-ins use a slug (`identity` or a caller preset). For a custom adapter, save the `adapter_token` returned by `you-calibrate` and pass it in `ExecuteContext.adapter_token` or `PlanContext.adapter_token`. The reference MCP server accepts either form in `params._meta["you/adapter"]`. An HTTP host can map `X-YDC-Adapter` to the token and `X-YDC-Adapter-Preset` to the slug. Use `adapter::resolve_adapter` for a local routing check. Neither category needs a signing secret. Custom adapters require a runtime that supports `rxp1` and uses the same [Reflex Search model](https://huggingface.co/youdotcom/reflex-search) encoder fingerprint. Keep adapter data out of logs and model arguments.
-
-## Before sending production traffic
-
-- Keep credentials server-side. Isolate tenants, enforce source policy on returned URLs and restrict which pages can be read.
-- Check transport failures and MCP `isError` or SDK `is_error`. Preserve successful items when a branch or page fails. Don't mistake an empty result for a network failure.
-- Bound retries by the remaining task deadline. Separate model timeouts from retrieval failures. Don't replay completed searches because a later model request timed out.
-- Track tool calls, upstream usage and billing separately. Redact secrets and sensitive queries. Limit bytes and tokens even when requesting full-page search: upstream pages can be large although Reflex returns compact evidence.
-- Test a direct answer, a read, a missing fact, a conflicting policy and a partial batch. Verify the final answer against the returned passages and URLs on each enabled transport.
+The [you-web skill](../skills/you-web/SKILL.md) gives optional evidence and citation guidance. The [you-calibrate skill](../skills/you-calibrate/SKILL.md) can help diagnose issues without fitting a token. The reference server advertises skills separately from tools. Neither skill is required for research.

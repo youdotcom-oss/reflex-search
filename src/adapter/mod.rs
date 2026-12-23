@@ -45,22 +45,10 @@ pub struct WireHeadShift {
     pub q_scale: Option<f64>,
 }
 
-/// Bounded policy settings in the checkpoint.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+/// Only the three extraction controls used by the runtime are exposed from the checkpoint.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct AdapterPolicyWire {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub covered_branch: Option<[u8; 2]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub early_worth_milli: Option<[u16; 3]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub focused_read_cap: Option<u8>,
-    /// Reserved checkpoint field; not used for Atomic execution.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub round2_hard_ceiling: Option<u8>,
-    /// Reserved checkpoint field; not used for Atomic execution.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub round3_max_extract_urls: Option<u8>,
-    /// BM25 score ratio (`0.35..0.85`, default `0.58`) required to unlock a second disjoint window on non-`"hard"` extracts.
+    /// BM25 score ratio (`0.35..0.85`, default `0.58`) required to unlock a second disjoint window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bm25_secondary_peak_ratio: Option<f64>,
     /// Minimum `intent_match_score` (`0.50..0.85`, default `0.65`) required for a bare root homepage (`https://domain/`) to pass `meets_intent`.
@@ -69,15 +57,6 @@ pub struct AdapterPolicyWire {
     /// Per-model `intent_match_score` floor (`0.38..0.62`) required for non-root extracted documents to pass `meets_intent`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_meets_intent_floor: Option<f64>,
-    /// Reserved checkpoint field; not used for Atomic execution.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_answer_round: Option<u8>,
-    /// Reserved checkpoint field; not used for Atomic execution.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub broad_taper_round: Option<u8>,
-    /// Reserved checkpoint field; not used for Atomic execution.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub r1_highlight_floor: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,14 +76,18 @@ pub struct ReflexAdapterWirePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extract_relevance: Option<WireHeadShift>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_step_stop: Option<WireHeadShift>,
-    /// Set-shape detector shift: applied to the intent/summary state `z` to estimate `P(set-shaped intent)`
-    /// (answer is an exhaustive set of items or their count). Language-agnostic: fitted on the multilingual
-    /// `embeddinggemma-2` geometry rather than lexical cues. `None` preserves legacy behavior (no detection).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub set_shape: Option<WireHeadShift>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub policy: Option<AdapterPolicyWire>,
+}
+
+impl ReflexAdapterWirePayload {
+    fn is_identity(&self) -> bool {
+        self.worth_reading.is_none()
+            && self.extract_relevance.is_none()
+            && self
+                .policy
+                .as_ref()
+                .is_none_or(|p| *p == AdapterPolicyWire::default())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,17 +99,9 @@ pub struct ParsedHeadShift {
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedAdapterPolicy {
-    pub covered_branch: Option<[u8; 2]>,
-    pub early_worth_milli: Option<[u16; 3]>,
-    pub focused_read_cap: Option<u8>,
-    pub round2_hard_ceiling: Option<usize>,
-    pub round3_max_extract_urls: Option<usize>,
     pub bm25_secondary_peak_ratio: Option<f64>,
     pub bare_root_min_score: Option<f64>,
     pub doc_meets_intent_floor: Option<f64>,
-    pub min_answer_round: Option<u8>,
-    pub broad_taper_round: Option<u8>,
-    pub r1_highlight_floor: Option<f64>,
 }
 
 /// Validated scoring parameters, not an authentication or ownership assertion.
@@ -138,30 +113,17 @@ pub struct VerifiedReflexAdapter {
     pub centroids: Vec<Vec<f32>>,
     pub worth_reading: Option<ParsedHeadShift>,
     pub extract_relevance: Option<ParsedHeadShift>,
-    pub next_step_stop: Option<ParsedHeadShift>,
-    pub set_shape: Option<ParsedHeadShift>,
     pub policy: ParsedAdapterPolicy,
 }
 
 impl VerifiedReflexAdapter {
-    /// Returns `true` when this adapter carries no model-specific decision shifts and no policy
-    /// overrides (`identity`). The shared `set_shape` detector is intent-level infrastructure
-    /// (merged from consensus for every caller) and does not make an adapter non-identity.
+    /// Whether the shared model runs without any caller-specific corrections.
     pub fn is_identity(&self) -> bool {
-        self.policy.focused_read_cap.is_none()
-            && self.policy.early_worth_milli.is_none()
-            && self.policy.covered_branch.is_none()
-            && self.worth_reading.is_none()
+        self.worth_reading.is_none()
             && self.extract_relevance.is_none()
-            && self.next_step_stop.is_none()
-            && self.policy.round2_hard_ceiling.is_none()
-            && self.policy.round3_max_extract_urls.is_none()
             && self.policy.bm25_secondary_peak_ratio.is_none()
             && self.policy.bare_root_min_score.is_none()
             && self.policy.doc_meets_intent_floor.is_none()
-            && self.policy.min_answer_round.is_none()
-            && self.policy.broad_taper_round.is_none()
-            && self.policy.r1_highlight_floor.is_none()
     }
 }
 
@@ -275,43 +237,10 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
         }
     }
     let p = wire.policy.unwrap_or_default();
-    let focused_read_cap = p.focused_read_cap;
-    if let Some(cap) = focused_read_cap {
-        ensure!(
-            wire.encoder_fingerprint.starts_with("d0:") && (1..=2).contains(&cap),
-            "invalid Reflex Search focused read policy"
-        );
-    }
-    let early_worth_milli = p.early_worth_milli;
-    if let Some(cuts) = early_worth_milli {
-        ensure!(
-            wire.encoder_fingerprint.starts_with("d0:")
-                && cuts.iter().all(|v| (350..=850).contains(v))
-                && focused_read_cap.is_none(),
-            "invalid personalized read floors"
-        );
-    }
-    let covered_branch = p.covered_branch;
-    if let Some(modes) = covered_branch {
-        ensure!(
-            wire.encoder_fingerprint.starts_with("d0:")
-                && modes != [0, 0]
-                && modes.iter().all(|v| *v <= 2),
-            "invalid branch policy"
-        );
-    }
     let policy = ParsedAdapterPolicy {
-        covered_branch,
-        early_worth_milli,
-        focused_read_cap,
-        round2_hard_ceiling: p.round2_hard_ceiling.map(|v| (v as usize).clamp(4, 12)),
-        round3_max_extract_urls: p.round3_max_extract_urls.map(|v| (v as usize).min(3)),
         bm25_secondary_peak_ratio: p.bm25_secondary_peak_ratio.map(|v| v.clamp(0.35, 0.85)),
         bare_root_min_score: p.bare_root_min_score.map(|v| v.clamp(0.50, 0.85)),
         doc_meets_intent_floor: p.doc_meets_intent_floor.map(|v| v.clamp(0.38, 0.62)),
-        min_answer_round: p.min_answer_round.map(|v| v.clamp(1, 10)),
-        broad_taper_round: p.broad_taper_round.map(|v| v.clamp(4, 9)),
-        r1_highlight_floor: p.r1_highlight_floor.map(|v| v.clamp(0.50, 1.00)),
     };
     Ok(VerifiedReflexAdapter {
         encoder_fingerprint: wire.encoder_fingerprint,
@@ -320,8 +249,6 @@ fn parse_wire_payload(wire: ReflexAdapterWirePayload) -> Result<VerifiedReflexAd
         centroids,
         worth_reading: parse_head_shift(wire.worth_reading.as_ref())?,
         extract_relevance: parse_head_shift(wire.extract_relevance.as_ref())?,
-        next_step_stop: parse_head_shift(wire.next_step_stop.as_ref())?,
-        set_shape: parse_head_shift(wire.set_shape.as_ref())?,
         policy,
     })
 }
@@ -537,8 +464,6 @@ fn make_identity_wire(slug: &str, expected_fp: &str) -> ReflexAdapterWirePayload
         centroids_i8: None,
         worth_reading: None,
         extract_relevance: None,
-        next_step_stop: None,
-        set_shape: None,
         policy: None,
     }
 }
@@ -586,31 +511,6 @@ pub fn resolve_artifact_model_adapter(
     None
 }
 
-/// Attach the consensus `set_shape` detector head to an explicit adapter that lacks one.
-///
-/// Set-shape detection is a property of the *intent*, not of the caller model, so it must remain
-/// available when a per-model adapter (including identity payloads) is selected explicitly.
-/// Without this merge, every explicit-model call would silently lose the detector.
-fn with_consensus_set_shape(
-    mut adapter: VerifiedReflexAdapter,
-    artifact_cal: Option<&serde_json::Value>,
-) -> VerifiedReflexAdapter {
-    if adapter.set_shape.is_none()
-        && let Some(cons) = resolve_artifact_consensus_adapter(artifact_cal)
-        && cons.set_shape.is_some()
-    {
-        // Preserve the explicit adapter's OOD domain; only borrow the detector head.
-        // If the explicit adapter has no centroids, adopt the consensus domain so the
-        // head's OOD gate still applies.
-        if adapter.centroids.is_empty() {
-            adapter.centroids = cons.centroids.clone();
-            adapter.nn_floor = cons.nn_floor;
-        }
-        adapter.set_shape = cons.set_shape;
-    }
-    adapter
-}
-
 pub fn resolve_artifact_consensus_adapter(
     artifact_cal: Option<&serde_json::Value>,
 ) -> Option<VerifiedReflexAdapter> {
@@ -649,7 +549,7 @@ pub fn resolve_adapter(
             .or_else(|| resolve_builtin_preset(cand))
         {
             return ResolvedInboundAdapter {
-                adapter: Some(with_consensus_set_shape(by_art, artifact_cal)),
+                adapter: Some(by_art),
                 explicit: true,
                 stale: false,
                 warning: None,
@@ -667,7 +567,7 @@ pub fn resolve_adapter(
             .or_else(|| resolve_builtin_preset(preset_str))
         {
             return ResolvedInboundAdapter {
-                adapter: Some(with_consensus_set_shape(by_preset, artifact_cal)),
+                adapter: Some(by_preset),
                 explicit: true,
                 stale: false,
                 warning: None,
@@ -750,10 +650,7 @@ pub fn read_reflex_adapter_resource_with_artifact(
                         serde_json::from_value::<ReflexAdapterWirePayload>(v.clone()).ok()
                     })
                     .unwrap_or_else(|| make_identity_wire(p.slug, active_fp));
-                let is_identity = w.worth_reading.is_none()
-                    && w.extract_relevance.is_none()
-                    && w.next_step_stop.is_none()
-                    && w.policy.is_none();
+                let is_identity = w.is_identity();
                 json!({
                     "slug": p.slug,
                     "uri": format!("reflex://adapters/model/{}", p.slug),
@@ -785,10 +682,7 @@ pub fn read_reflex_adapter_resource_with_artifact(
         .and_then(|m| m.get(canonical_slug))
         .and_then(|v| serde_json::from_value::<ReflexAdapterWirePayload>(v.clone()).ok())
         .or_else(|| p.map(|pr| make_identity_wire(pr.slug, active_fp)))?;
-    let is_identity = wire.worth_reading.is_none()
-        && wire.extract_relevance.is_none()
-        && wire.next_step_stop.is_none()
-        && wire.policy.is_none();
+    let is_identity = wire.is_identity();
     let canonical_uri = format!("reflex://adapters/model/{canonical_slug}");
     let body = serde_json::to_string_pretty(&json!({
         "uri": canonical_uri,

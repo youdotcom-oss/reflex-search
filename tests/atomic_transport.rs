@@ -9,6 +9,15 @@ use tokio::{
 };
 
 async fn run(codes: &'static [u16], cap: usize, extract_source: Option<&str>) -> ExecuteResponse {
+    run_with_first_body(codes, cap, extract_source, None).await
+}
+
+async fn run_with_first_body(
+    codes: &'static [u16],
+    cap: usize,
+    extract_source: Option<&str>,
+    first_body: Option<&'static str>,
+) -> ExecuteResponse {
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", socket.local_addr().unwrap());
     let task = tokio::spawn(async move {
@@ -18,9 +27,14 @@ async fn run(codes: &'static [u16], cap: usize, extract_source: Option<&str>) ->
             conn.read_exact(&mut buf[..1]).await.unwrap();
             let _ = conn.read(&mut buf[1..]).await.unwrap();
             let status = codes.get(n).copied().unwrap_or(200);
+            let default = r#"{"results":{"web":[],"knowledge":[{"type":"people","data":{"rows":[{"name":"Example"}],"total_rows":1,"truncated":false},"attribution":["Example publisher"]}]},"contents":{"full_page":{"markdown":"cached"}}}"#;
+            let body = if n == 0 {
+                first_body.unwrap_or(default)
+            } else {
+                default
+            };
             n += 1;
-            let body = r#"{"results":{"web":[],"knowledge":[{"type":"people","data":{"rows":[{"name":"Example"}],"total_rows":1,"truncated":false},"attribution":["Example publisher"]}]},"contents":{"full_page":{"markdown":"cached"}}}"#;
-            let hdr = if status == 200 {
+            let hdr = if (200..300).contains(&status) {
                 "X-YDC-Usage: {\"v\":1,\"usage\":[{\"sku\":\"search\",\"count\":1}]}\r\n"
             } else {
                 ""
@@ -54,7 +68,7 @@ async fn run(codes: &'static [u16], cap: usize, extract_source: Option<&str>) ->
         req.args["knowledge"] = json!({"mode":"pro"});
     }
     req.context = Some(ExecuteContext {
-        max_branches: Some(cap),
+        max_search_requests: Some(cap),
         debug_exchanges: true,
         ..Default::default()
     });
@@ -109,12 +123,52 @@ async fn data_only_pro_card_preserves_citation_attribution() {
     assert_eq!(r.telemetry.citations[0].attribution, ["Example publisher"]);
 }
 #[tokio::test]
-async fn max_branches_one_bounds_transport_retries() {
+async fn max_search_requests_one_bounds_transport_retries() {
     let r = run(&[429, 200], 1, None).await;
     assert!(r.is_error);
     assert_eq!(r.telemetry.searches_used, 1);
     assert_eq!(r.telemetry.exchanges.unwrap()[0].status_code, Some(429));
 }
+#[test]
+fn unknown_search_limits_cannot_disable_the_cap() {
+    for field in ["max_branches", "max_search_request"] {
+        assert!(serde_json::from_value::<ExecuteContext>(json!({field: 0})).is_err());
+    }
+}
+
+#[tokio::test]
+async fn malformed_search_is_not_retried_as_an_empty_result() {
+    for body in [
+        r#"{"results":null}"#,
+        r#"{"results":{}}"#,
+        r#"{"results":{"other":[]}}"#,
+        r#"{"results":{"web":[],"knowledge":null}}"#,
+    ] {
+        let r = run_with_first_body(&[200, 200], 2, None, Some(body)).await;
+        assert!(r.is_error, "accepted {body}");
+        assert_eq!(r.telemetry.searches_used, 1, "retried {body}");
+        assert_eq!(
+            r.meta.unwrap()["you/usage"]["billed"]["usage"][0]["count"],
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn known_empty_collections_allow_retry_without_leaking_disabled_knowledge() {
+    let r = run_with_first_body(
+        &[200, 200],
+        2,
+        None,
+        Some(r#"{"results":{"knowledge":[]}}"#),
+    )
+    .await;
+    assert!(!r.is_error, "{:?}", r.content);
+    assert_eq!(r.telemetry.searches_used, 2);
+    assert_eq!(r.telemetry.citations.len(), 0);
+    assert_eq!(r.structured_content.unwrap()["evidence"], json!([]));
+}
+
 #[tokio::test]
 async fn quoted_retry_shares_transport_budget() {
     let r = run(&[502, 200, 403], 2, None).await;

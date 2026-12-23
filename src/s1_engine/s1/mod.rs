@@ -503,7 +503,10 @@ fn unwrap_state(raw_state: &Value) -> (String, String) {
             && s.contains("\nDifficulty:")
             && (s.contains("\nSearches executed:") || s.contains("\nTop fused returns"))
         {
-            return ("fanout_summary".to_string(), s.to_string());
+            return (
+                crate::consolidated::CONSOLIDATED_DOC_KIND.to_string(),
+                s.to_string(),
+            );
         }
         if s.starts_with("Intent:") && s.contains("\nSub-query:") {
             return ("query_intent".to_string(), s.to_string());

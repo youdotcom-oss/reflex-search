@@ -1,4 +1,4 @@
-# Audit an Atomic trace
+# Audit a Reflex Search trace
 
 For one authorized task, compare the facts requested, evidence shown to the model, subsequent reads and final claims. Distinguish a missing source from a missed passage or an unsupported conclusion. Record actual dispatch separately from generation of tool arguments. Same-turn calls need not overlap on the wire.
 

@@ -250,12 +250,10 @@ fn checkpoint_int8_heads_preserve_probability_accuracy() {
     let mut z = vec![0.0f32; 768];
     let mut w1 = vec![0.0f32; 768];
     let mut w2 = vec![0.0f32; 768];
-    let mut w3 = vec![0.0f32; 768];
     for i in 0..768 {
         z[i] = ((i as f32) * 0.137).sin();
         w1[i] = ((i as f32) * 0.271).cos() * 0.04;
         w2[i] = ((i as f32) * 0.419).sin() * 0.035;
-        w3[i] = ((i as f32) * 0.613).cos() * 0.045;
     }
     let z_norm = z.iter().map(|v| v * v).sum::<f32>().sqrt();
     for v in &mut z {
@@ -264,14 +262,13 @@ fn checkpoint_int8_heads_preserve_probability_accuracy() {
 
     let (q1, s1) = encode_int8_vec(&w1);
     let (q2, s2) = encode_int8_vec(&w2);
-    let (q3, s3) = encode_int8_vec(&w3);
     let (qc, sc) = encode_int8_vec(&z);
 
     let wire = ReflexAdapterWirePayload {
         v: 1,
         encoder_fingerprint: CURRENT_ENCODER_FINGERPRINT.to_string(),
 
-        preset_slug: Some("joint-3head-int8".to_string()),
+        preset_slug: Some("joint-2head-int8".to_string()),
         nn_floor: Some(0.55),
         centroids_f16: None,
         centroids_i8: Some(vec![QuantizedVecWire {
@@ -292,17 +289,7 @@ fn checkpoint_int8_heads_preserve_probability_accuracy() {
             q_i8: Some(q2),
             q_scale: Some(s2),
         }),
-        next_step_stop: Some(WireHeadShift {
-            delta_b: Some(0.15),
-            temp_scale: Some(1.02),
-            w_f16: None,
-            q_i8: Some(q3),
-            q_scale: Some(s3),
-        }),
-        set_shape: None,
         policy: Some(AdapterPolicyWire {
-            round2_hard_ceiling: Some(7),
-            round3_max_extract_urls: Some(1),
             bm25_secondary_peak_ratio: Some(0.62),
             bare_root_min_score: Some(0.68),
             ..Default::default()

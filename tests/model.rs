@@ -97,13 +97,10 @@ fn empty_atomic_search_has_recovery_guidance_without_progress() {
     else {
         panic!("not planned")
     };
-    let empty: UpstreamSearchBranchResponse = serde_json::from_value(
-        json!({"branch_idx":0,"data":{"results":{"web":[],"news":[],"knowledge":[]}}}),
-    )
-    .unwrap();
-    let data = search_reduce(Some(&engine), *state, &[empty])
-        .structured_content
-        .unwrap();
+    let empty: UpstreamSearchResponse =
+        serde_json::from_value(json!({"data":{"results":{"web":[],"news":[],"knowledge":[]}}}))
+            .unwrap();
+    let data = search_reduce(*state, &empty).structured_content.unwrap();
     assert!(data["zero_result_guidance"].is_string());
     assert!(data.get("next_step").is_none());
 }
@@ -148,15 +145,15 @@ fn model_routes_checkpoint_and_sdk_adapters_without_neural_search() {
             panic!("not planned")
         };
         let fact = "Rust compiler versions: stable release notes.";
-        let response: UpstreamSearchBranchResponse = serde_json::from_value(json!({
-            "branch_idx":0,"data":{"results":{"web":[{
+        let response: UpstreamSearchResponse = serde_json::from_value(json!({
+            "data":{"results":{"web":[{
                 "url":"https://rust-lang.org/", "title":"Rust versions",
                 "contents":{"highlights":["Rust release notes. ".repeat(60), fact]}
             }]}}
         }))
         .unwrap();
         reset_s1_stage_stats();
-        let result = search_reduce(Some(&engine), *state, &[response]);
+        let result = search_reduce(*state, &response);
         assert!(!result.is_error);
         let text: serde_json::Value = serde_json::from_str(&result.content[0]).unwrap();
         assert_eq!(text["evidence"][0]["highlights"], json!([fact]), "{model}");

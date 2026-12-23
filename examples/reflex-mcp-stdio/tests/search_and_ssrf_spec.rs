@@ -1,7 +1,7 @@
 use reflex_mcp_stdio::schemas::{
-    ExtractionSource, FanoutSubQueryInput, KnowledgeMode, KnowledgeQuery, SearchExtractionMode,
+    ExtractionSource, KnowledgeMode, KnowledgeQuery, SearchExtractionMode, SearchQuery,
 };
-use reflex_mcp_stdio::search::prepare_fanout_sub_query;
+use reflex_mcp_stdio::search::prepare_search;
 use reflex_mcp_stdio::ssrf::assert_public_http_url;
 use reflex_mcp_stdio::usage::{
     build_you_usage_meta, merge_billed_usage, parse_billed_usage_header,
@@ -10,7 +10,7 @@ use serde_json::json;
 
 #[test]
 fn honors_explicit_hybrid_settings() {
-    let sub_r1 = FanoutSubQueryInput {
+    let fetch_query = SearchQuery {
         query: "semiconductor tariff exemptions 2026 site:ustr.gov lang:en loc:us".to_string(),
         freshness: None,
         offset: None,
@@ -25,20 +25,20 @@ fn honors_explicit_hybrid_settings() {
         crawl_timeout: Some(20),
         exclude_domains: None,
     };
-    let r1 = prepare_fanout_sub_query(&sub_r1).unwrap();
-    assert_eq!(r1.query, "semiconductor tariff exemptions 2026");
-    assert_eq!(r1.include_domains, Some(vec!["ustr.gov".to_string()]));
-    assert_eq!(r1.body["count"], json!(40));
-    assert_eq!(r1.body["knowledge"], serde_json::Value::Null);
-    assert_eq!(r1.body["country"], json!("US"));
-    assert_eq!(r1.body["language"], json!("EN"));
+    let fetch = prepare_search(&fetch_query).unwrap();
+    assert_eq!(fetch.query, "semiconductor tariff exemptions 2026");
+    assert_eq!(fetch.include_domains, Some(vec!["ustr.gov".to_string()]));
+    assert_eq!(fetch.body["count"], json!(40));
+    assert_eq!(fetch.body["knowledge"], serde_json::Value::Null);
+    assert_eq!(fetch.body["country"], json!("US"));
+    assert_eq!(fetch.body["language"], json!("EN"));
     assert_eq!(
-        r1.body["extraction"],
+        fetch.body["extraction"],
         json!({"extraction_mode":"full_page","extraction_source":"fetch","full_page":{"extraction_formats":["markdown"]}})
     );
-    assert_eq!(r1.body["crawl_timeout"], 20);
+    assert_eq!(fetch.body["crawl_timeout"], 20);
 
-    let sub_r2 = FanoutSubQueryInput {
+    let blend_query = SearchQuery {
         query: "semiconductor tariff schedule filetype:.pdf".to_string(),
         freshness: Some("year".to_string()),
         offset: None,
@@ -50,13 +50,13 @@ fn honors_explicit_hybrid_settings() {
         crawl_timeout: Some(15),
         exclude_domains: Some(vec!["reuters.com".to_string()]),
     };
-    let r2 = prepare_fanout_sub_query(&sub_r2).unwrap();
-    assert_eq!(r2.query, "semiconductor tariff schedule filetype:pdf");
-    assert_eq!(r2.body["count"], json!(30));
-    assert_eq!(r2.body["crawl_timeout"], json!(15));
-    assert_eq!(r2.body["exclude_domains"], json!(["reuters.com"]));
+    let blend = prepare_search(&blend_query).unwrap();
+    assert_eq!(blend.query, "semiconductor tariff schedule filetype:pdf");
+    assert_eq!(blend.body["count"], json!(30));
+    assert_eq!(blend.body["crawl_timeout"], json!(15));
+    assert_eq!(blend.body["exclude_domains"], json!(["reuters.com"]));
     assert_eq!(
-        r2.body["extraction"],
+        blend.body["extraction"],
         json!({
             "extraction_mode": "full_page",
             "extraction_source": "blend",
@@ -64,12 +64,12 @@ fn honors_explicit_hybrid_settings() {
         })
     );
 
-    let bad_r2 = FanoutSubQueryInput {
+    let invalid_query = SearchQuery {
         extraction: Some(SearchExtractionMode::Highlights),
         extraction_source: Some(ExtractionSource::Fetch),
-        ..sub_r2
+        ..blend_query
     };
-    assert!(prepare_fanout_sub_query(&bad_r2).is_err());
+    assert!(prepare_search(&invalid_query).is_err());
 }
 
 #[test]

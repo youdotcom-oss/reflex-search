@@ -2,7 +2,7 @@
 mod controls;
 pub use controls::{SEARCH_META_KEY, SearchOverrides};
 
-use crate::schemas::{FanoutSubQueryInput, KnowledgeMode, SearchExtractionMode};
+use crate::schemas::{KnowledgeMode, SearchExtractionMode, SearchQuery};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,7 @@ pub(crate) const SUPPORTED_COUNTRIES: &[&str] = &[
 ];
 
 #[derive(Debug, Clone)]
-pub struct PreparedSubQuery {
+pub struct PreparedSearch {
     pub query: String,
     pub include_domains: Option<Vec<String>>,
     pub body: Value,
@@ -179,51 +179,56 @@ fn normalize_query_operators(query: &str) -> NormalizedQuery {
     }
 }
 
-/// Validates and builds the outgoing Search API body for a single sub-query.
-pub fn prepare_fanout_sub_query(sub: &FanoutSubQueryInput) -> Result<PreparedSubQuery, String> {
-    prepare_branch(sub, &SearchOverrides::default())
+/// Validates and builds the outgoing Search API body for a single query.
+pub fn prepare_search(input: &SearchQuery) -> Result<PreparedSearch, String> {
+    prepare_search_with_overrides(input, &SearchOverrides::default())
 }
-pub(crate) fn prepare_branch(
-    sub: &FanoutSubQueryInput,
+
+pub(crate) fn prepare_search_with_overrides(
+    input: &SearchQuery,
     host: &SearchOverrides,
-) -> Result<PreparedSubQuery, String> {
-    let effective_extraction = sub.extraction.unwrap_or(SearchExtractionMode::Highlights);
+) -> Result<PreparedSearch, String> {
+    let effective_extraction = input.extraction.unwrap_or(SearchExtractionMode::Highlights);
     let limit = if effective_extraction == SearchExtractionMode::Highlights {
         50
     } else {
         100
     };
-    if sub.query.trim().is_empty() {
+    if input.query.trim().is_empty() {
         return Err("Query is required".to_string());
     }
-    if let Some(off) = sub.offset
+    if let Some(off) = input.offset
         && off > 9
     {
         return Err("offset must be between 0 and 9".to_string());
     }
-    if let Some(cnt) = sub.count
+    if let Some(cnt) = input.count
         && !(1..=limit).contains(&cnt)
     {
         return Err(format!("count must be between 1 and {limit}"));
     }
-    if let Some(ct) = sub.crawl_timeout
+    if let Some(ct) = input.crawl_timeout
         && !(1..=60).contains(&ct)
     {
         return Err("crawl_timeout must be between 1 and 60".to_string());
     }
-    if let Some(kc) = sub.knowledge.and_then(|k| k.count)
+    if let Some(kc) = input.knowledge.and_then(|k| k.count)
         && !(1..=25).contains(&kc)
     {
         return Err("knowledge.count must be between 1 and 25".to_string());
     }
 
-    let effective_extraction_source = sub.extraction_source;
-    let effective_knowledge = sub.knowledge.and_then(|k| k.mode).unwrap_or_default();
-    let effective_count = sub.count.unwrap_or(5);
-    if sub.exclude_domains.as_ref().is_some_and(|d| d.len() > 500) {
+    let effective_extraction_source = input.extraction_source;
+    let effective_knowledge = input.knowledge.and_then(|k| k.mode).unwrap_or_default();
+    let effective_count = input.count.unwrap_or(5);
+    if input
+        .exclude_domains
+        .as_ref()
+        .is_some_and(|d| d.len() > 500)
+    {
         return Err("exclude_domains supports up to 500 domains".into());
     }
-    let effective_exclude = sub
+    let effective_exclude = input
         .exclude_domains
         .as_ref()
         .filter(|d| !d.is_empty())
@@ -240,7 +245,7 @@ pub(crate) fn prepare_branch(
     static SITE_REPAIR_RE: OnceLock<Regex> = OnceLock::new();
     let repair_re =
         SITE_REPAIR_RE.get_or_init(|| Regex::new(r"(?i)\bsite:\.([a-z]{2,12})\b").unwrap());
-    let repaired = repair_re.replace_all(&sub.query, "site:$1");
+    let repaired = repair_re.replace_all(&input.query, "site:$1");
     let mut normalized = normalize_query_operators(&repaired);
     if let Some(v) = &host.include_domains {
         normalized.include_domains = (!v.is_empty()).then(|| v.clone());
@@ -300,7 +305,7 @@ pub(crate) fn prepare_branch(
         KnowledgeMode::Pro => {
             let mut k = Map::new();
             k.insert("mode".to_string(), json!("pro"));
-            if let Some(kc) = sub.knowledge.and_then(|k| k.count) {
+            if let Some(kc) = input.knowledge.and_then(|k| k.count) {
                 k.insert("count".to_string(), json!(kc));
             }
             body.insert("knowledge".to_string(), Value::Object(k));
@@ -310,15 +315,15 @@ pub(crate) fn prepare_branch(
     if let Some(ref c) = normalized.country {
         body.insert("country".to_string(), json!(c));
     }
-    if let Some(ref f) = sub.freshness
+    if let Some(ref f) = input.freshness
         && !f.is_empty()
     {
         body.insert("freshness".to_string(), json!(f));
     }
-    if let Some(off) = sub.offset {
+    if let Some(off) = input.offset {
         body.insert("offset".to_string(), json!(off));
     }
-    if let Some(ss) = sub.safesearch {
+    if let Some(ss) = input.safesearch {
         body.insert("safesearch".to_string(), json!(ss.as_str()));
     }
     if let Some(ref inc) = normalized.include_domains {
@@ -348,13 +353,13 @@ pub(crate) fn prepare_branch(
             body.insert("extraction".to_string(), Value::Object(ext_obj));
             body.insert(
                 "crawl_timeout".to_string(),
-                json!(sub.crawl_timeout.unwrap_or(10)),
+                json!(input.crawl_timeout.unwrap_or(10)),
             );
         }
         SearchExtractionMode::None => {}
     }
 
-    Ok(PreparedSubQuery {
+    Ok(PreparedSearch {
         query: normalized.query,
         include_domains: normalized.include_domains,
         body: Value::Object(body),

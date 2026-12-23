@@ -73,13 +73,10 @@ impl Correction {
             centroids: vec![],
             worth_reading,
             extract_relevance,
-            next_step_stop: None,
-            set_shape: None,
             policy: ParsedAdapterPolicy {
                 doc_meets_intent_floor: self.doc_meets_intent_floor,
                 bare_root_min_score: self.bare_root_min_score,
                 bm25_secondary_peak_ratio: self.bm25_secondary_peak_ratio,
-                ..Default::default()
             },
         })
     }
@@ -114,7 +111,7 @@ pub(super) fn resolve(token: &str, cal: Option<&serde_json::Value>) -> ResolvedI
     }
     match data.into_adapter() {
         Ok(ad) => ResolvedInboundAdapter {
-            adapter: Some(with_consensus_set_shape(ad, cal)),
+            adapter: Some(ad),
             explicit: true,
             stale: false,
             warning: None,

@@ -9,11 +9,11 @@
 //! - `reflex_search_free`
 
 use crate::adapter::{list_reflex_adapter_resources, read_reflex_adapter_resource_with_artifact};
-use crate::bm25::select_bm25_window_with_override;
+use crate::bm25::select_bm25_window;
 use crate::page_cache::PublicPageLru;
 use crate::pipeline::{
     ExtractPlanState, PlanContext, SearchPlanState, UpstreamExtractSlotResponse,
-    UpstreamSearchBranchResponse, calibrate, extract_plan, extract_reduce_shared, search_plan,
+    UpstreamSearchResponse, calibrate, extract_plan, extract_reduce_shared, search_plan,
     search_reduce,
 };
 #[cfg(feature = "runtime")]
@@ -22,7 +22,6 @@ use crate::runtime::{
     SearchRequest, ensure_weights_in_dir,
 };
 use crate::s1_engine::S1Engine;
-use crate::schemas::PerceivedDifficulty;
 use crate::skills::{read_skill_file, skill_files};
 use crate::tool_specs::{ToolProjection, project_tool_contracts};
 use crate::weights::plan_artifact_downloads;
@@ -106,9 +105,10 @@ struct PlanReq {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SearchReduceReq {
     state: SearchPlanState,
-    responses: Vec<UpstreamSearchBranchResponse>,
+    response: UpstreamSearchResponse,
 }
 
 #[derive(Deserialize)]
@@ -118,14 +118,13 @@ struct ExtractReduceReq {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Bm25WindowReq {
     markdown: String,
     #[serde(default)]
     intent: Option<String>,
     #[serde(default = "default_bm25_budget")]
     max_chars: usize,
-    #[serde(default)]
-    perceived_difficulty: Option<PerceivedDifficulty>,
     #[serde(default)]
     secondary_peak_ratio: Option<f64>,
 }
@@ -247,11 +246,9 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
         "search_reduce" => {
             let req: SearchReduceReq =
                 serde_json::from_slice(req_bytes).context("invalid search_reduce request JSON")?;
-            let eng = handle.and_then(|h| h.engine.as_deref());
             Ok(serde_json::to_value(search_reduce(
-                eng,
                 req.state,
-                &req.responses,
+                &req.response,
             ))?)
         }
         "extract_plan" => {
@@ -314,12 +311,10 @@ fn dispatch_op(handle: Option<&ReflexSearchHandle>, op: &str, req_bytes: &[u8]) 
         "bm25_window" => {
             let req: Bm25WindowReq =
                 serde_json::from_slice(req_bytes).context("invalid bm25_window request JSON")?;
-            let out = select_bm25_window_with_override(
+            let out = select_bm25_window(
                 &req.markdown,
                 req.intent.as_deref(),
                 req.max_chars,
-                req.perceived_difficulty
-                    .unwrap_or(PerceivedDifficulty::Medium),
                 req.secondary_peak_ratio,
             );
             Ok(json!({
