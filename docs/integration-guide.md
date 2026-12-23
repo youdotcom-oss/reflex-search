@@ -8,7 +8,7 @@ If you're **connecting to** an existing remote server, use its authentication fl
 
 Use the [reference server handler](../examples/reflex-mcp-stdio/src/server.rs) as the starting point for MCP framing. Keep the SDK in the server process; you don't need to launch a stdio subprocess for each request. Add your MCP library's Streamable HTTP transport and enforce authentication and authorization in your host before dispatch.
 
-**1. Install and initialize.** For this checkout, use a path dependency (adjust the relative path to your server). SDK 2.0.0 is not yet published.
+**1. Install and initialize.** For this checkout, use a path dependency (adjust the relative path to your server). SDK 1.1.0 is not yet published.
 
 ```toml
 [dependencies]
