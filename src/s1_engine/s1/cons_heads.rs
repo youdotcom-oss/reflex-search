@@ -1,7 +1,7 @@
 //! Reflex Search uses a single block-isolated pass and shared relevance and worth heads.
 
 use super::*;
-use crate::consolidated::{self, Gate2Context};
+use crate::consolidated::{self, CalibrationContext};
 
 pub(crate) struct ConsHeads {
     score: ScoreHead,
@@ -43,14 +43,14 @@ fn mask_mean_z(enc: &StateEncoding, norms: &[f32], mask: &[bool]) -> Vec<f32> {
     z
 }
 
-/// Raw head outputs for one search, before the Gate-2 JSON is formed.
+/// Scores and embeddings for the candidates in a captured search state.
 pub(crate) struct ConsOutputs {
     pub rank: Vec<(Vec<f32>, f32)>,
     pub span_embeddings: Vec<Vec<f32>>,
 }
 
 impl S1Engine {
-    pub(crate) fn consolidated_outputs(&self, ctx: &Gate2Context) -> Result<ConsOutputs> {
+    pub(crate) fn consolidated_outputs(&self, ctx: &CalibrationContext) -> Result<ConsOutputs> {
         let heads = &self.cons;
         let n = ctx.candidates.len();
         let mut header = consolidated::header_text(&ctx.summary_text, n);
@@ -102,11 +102,11 @@ impl S1Engine {
 
     pub(crate) fn consolidated_answers(
         &self,
-        ctx: &Gate2Context,
+        ctx: &CalibrationContext,
         items: &[Value],
     ) -> Result<Vec<Value>> {
         let n = ctx.candidates.len();
-        ensure!(items.len() >= n + 2, "unexpected Gate-2 item count");
+        ensure!(items.len() >= n + 2, "unexpected calibration item count");
         let out = self.consolidated_outputs(ctx)?;
         let mut res = Vec::with_capacity(items.len());
         res.push(Value::Null);

@@ -14,7 +14,7 @@ If you need complete documents for ingestion rather than selected passages for a
 
 **Remote rollout:** This guide describes the SDK in this checkout and the contract a remote server using it should expose. It does not announce a deployment. At `https://api.you.com/mcp`, use the [hosted authentication instructions](https://you.com/docs/agents/mcp-server) and check `tools/list`. The tool names alone do not identify the contract.
 
-- **Reflex Atomic Field:** Search requires `query` and `intent`. Extract requires `requests`, each with `url` and `document_intent`.
+- **Reflex Search:** Search requires `query` and `intent`. Extract requires `requests`, each with `url` and `document_intent`.
 - **Other single-query server:** Search declares top-level `query` and Extract declares top-level `url`. Keep the existing integration or use local stdio until the remote contract changes. Don't mix definitions from one server with execution on another.
 
 For MCP, register the discovered descriptions and input schemas with your model. Use output schemas for validation when advertised. Expose only `you-search` and `you-extract` for ordinary research. Neither a special system prompt nor a skill is required.
@@ -27,7 +27,7 @@ Suppose a user asks: **Does `Cache-Control: no-cache` prevent a browser from sto
 
 ### 1. Search for the distinction
 
-The following JSON is the tool's `arguments` object, not a raw REST body. In **Atomic Field**, send this call and, independently, another call about `no-store` if needed:
+The following JSON is the tool's `arguments` object, not a raw REST body. Send this call and, independently, another call about `no-store` if needed:
 
 ```json
 {
@@ -74,7 +74,9 @@ Use supporting URLs beside claims, not invented links or a numbered registry. Ke
 
 ## Keep conversation state in the host
 
-Keep history and deduplication per conversation. Reserve capacity before dispatching siblings and reconcile actual usage afterward. Search may retry an empty quoted query once. `ExecuteContext.max_branches` caps requests for one call, not the conversation. Extraction can serve cached pages or share compatible retrievals within a batch. Count billed work separately from logical reads.
+Keep history and deduplication per conversation. Reserve capacity before dispatching siblings and reconcile actual usage afterward. Search may retry an empty quoted query once. `ExecuteContext.max_search_requests` caps requests for one call, not the conversation. Extraction can serve cached pages or share compatible retrievals within a batch. Count billed work separately from logical reads.
+
+For hosts doing their own HTTP I/O, `search_plan` takes `{args, context?}`. When `status` is `ready`, send `state.primary_body`. Only after an empty successful result and with budget remaining, send `state.relaxed_fallback_body` if present. Call `search_reduce` with `{state, response}`. The response contains the final `data`, `executed_query`, `used_relaxed_retry`, total `calls_made` and any `billed` usage. Extraction uses a separate batch of `responses`.
 
 ## Apply trusted controls
 
@@ -118,7 +120,7 @@ The **skill** and **tool** named `you-calibrate` are separate capabilities. A re
 ## Before sending production traffic
 
 - Keep credentials server-side. Isolate tenants, enforce source policy on returned URLs and restrict which pages can be read.
-- Check transport failures and MCP `isError` or SDK `is_error`. Preserve successful items when a branch or page fails. Don't mistake an empty result for a network failure.
+- Check transport failures and MCP `isError` or SDK `is_error`. Preserve successful items when a search or page fails. Don't mistake an empty result for a network failure.
 - Bound retries by the remaining task deadline. Separate model timeouts from retrieval failures. Don't replay completed searches because a later model request timed out.
 - Track tool calls, upstream usage and billing separately. Redact secrets and sensitive queries. Limit bytes and tokens even when requesting full-page search: upstream pages can be large although Reflex returns compact evidence.
 - Test a direct answer, a read, a missing fact, a conflicting policy and a partial batch. Verify the final answer against the returned passages and URLs on each enabled transport.

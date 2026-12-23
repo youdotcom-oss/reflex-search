@@ -2,7 +2,7 @@
 
 Put per-query controls beside `query` and `intent`. The host can override them for one call including retries. Resend persistent preferences on each call.
 
-For a remote server inspect `tools/list` first. Reflex requires both `query` and `intent`. A `query` alone does not identify the [Atomic Field contract](integration-guide.md).
+For a remote server inspect `tools/list` first. Reflex requires both `query` and `intent`. A `query` alone does not identify the [Reflex Search contract](integration-guide.md).
 
 ## Example: apply one policy to two searches
 

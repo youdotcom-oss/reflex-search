@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    consolidated::Gate2Context,
+    consolidated::CalibrationContext,
     pipeline::ToolWireResponse,
     s1_engine::S1Engine,
     schemas::{CalibrateDocKind, CalibrateInput, CalibrateTarget, CalibrationSplit},
@@ -9,49 +9,29 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 #[test]
-fn branch_cap_bounds() {
-    for n in [0, 1, 2, 3] {
-        let fp = "d0:test";
-        let mut w = make_identity_wire("personal", fp);
-        w.policy = Some(serde_json::from_value(json!({"covered_branch":[1,n]})).unwrap());
-        assert_eq!(
-            parse_wire_payload(w).is_ok_and(|a| !a.is_identity()),
-            n <= 2
-        );
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn climb_cap_bounds() {
-    for n in [349, 350, 612, 850, 851] {
-        let fp = "d0:test";
-        let mut w = make_identity_wire("climb", fp);
-        w.policy = Some(serde_json::from_value(json!({"early_worth_milli":[600,n,605]})).unwrap());
-        assert_eq!(
-            parse_wire_payload(w).is_ok_and(|a| !a.is_identity()),
-            (350..=850).contains(&n)
-        );
-    }
-}
-
-#[test]
-fn focused_cap_bounds() {
-    let fp = "d0:fixture";
-    for n in [0, 1, 2, 3] {
-        let mut w = make_identity_wire("focus", fp);
-        w.policy = Some(serde_json::from_value(json!({"focused_read_cap":n})).unwrap());
-        assert_eq!(
-            parse_wire_payload(w).is_ok_and(|a| !a.is_identity()),
-            (1..=2).contains(&n)
-        );
-    }
+fn only_extraction_policy_affects_checkpoint_identity() {
+    let mut wire = make_identity_wire("fixture", CURRENT_ENCODER_FINGERPRINT);
+    wire.policy = Some(serde_json::from_value(json!({"early_worth_milli":[600,600,605]})).unwrap());
+    assert!(wire.is_identity());
+    assert!(parse_wire_payload(wire.clone()).unwrap().is_identity());
+    let policy = AdapterPolicyWire {
+        bm25_secondary_peak_ratio: Some(0.99),
+        bare_root_min_score: Some(0.1),
+        doc_meets_intent_floor: Some(0.9),
+    };
+    wire.policy = Some(policy);
+    assert!(!wire.is_identity());
+    let adapter = parse_wire_payload(wire).unwrap();
+    assert!(!adapter.is_identity());
+    assert_eq!(adapter.policy.bm25_secondary_peak_ratio, Some(0.85));
+    assert_eq!(adapter.policy.bare_root_min_score, Some(0.50));
+    assert_eq!(adapter.policy.doc_meets_intent_floor, Some(0.62));
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hit {
-    context: Gate2Context,
+    context: CalibrationContext,
     candidate_id: String,
 }
 

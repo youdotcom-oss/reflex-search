@@ -3,9 +3,7 @@
 //! All four wire formats (`Mcp`, `OpenAiChat`, `OpenResponses`, and `AnthropicMessages`) are projected
 //! from a single Rust source of truth so model-facing tool descriptions and parameter schemas never drift.
 
-use crate::schemas::{
-    FanoutExtractInput, FanoutExtractOutput, FanoutSearchInput, FanoutSearchOutput,
-};
+use crate::schemas::{ExtractInput, ExtractOutput, SearchInput, SearchOutput};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -31,7 +29,7 @@ Query tips:
 - Use `query` for the search terms and `intent` for the specific evidence this search should find in support of the broader objective.
 - For independent facts, entities, or comparisons, issue complementary search calls in parallel within the same turn."#;
 pub const YOU_EXTRACT_DESCRIPTION: &str = "Extract focused passages from known webpages or PDFs. Use when you already have a URL and need more than a search highlight. Supply 1–6 URLs together in `requests`, each with a focused `document_intent`.";
-pub const YOU_CALIBRATE_DESCRIPTION: &str = "Trusted host only: fit a portable custom adapter from grouped labels, not raw traces. For Atomic extraction, supply caller_model, target extract_relevance and separate fit and validation groups from one caller. Compares document decisions against identity and the current preset, not final answers. No automatic activation. Protect the returned token. See skill://you-calibrate/references/contract.md.";
+pub const YOU_CALIBRATE_DESCRIPTION: &str = "Trusted host only: fit a portable custom adapter from grouped labels, not raw traces. For caller-specific extraction, supply caller_model, target extract_relevance and separate fit and validation groups from one caller. Compares document decisions against identity and the current preset, not final answers. No automatic activation. Protect the returned token. See skill://you-calibrate/references/contract.md.";
 
 /// Wire projection format for tool definitions exported by `reflex-search`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,11 +213,11 @@ pub fn canonical_search_contract() -> CanonicalToolContract {
         title: YOU_SEARCH_TITLE,
         description: YOU_SEARCH_DESCRIPTION,
         input_schema: {
-            let mut schema = clean_object_schema::<FanoutSearchInput>(true);
+            let mut schema = clean_object_schema::<SearchInput>(true);
             schema["required"] = json!(["query", "intent"]);
             schema
         },
-        output_schema: clean_object_schema::<FanoutSearchOutput>(false),
+        output_schema: clean_object_schema::<SearchOutput>(false),
         read_only_hint: true,
         destructive_hint: false,
         open_world_hint: true,
@@ -231,8 +229,8 @@ pub fn canonical_extract_contract() -> CanonicalToolContract {
         name: YOU_EXTRACT_TOOL_NAME,
         title: YOU_EXTRACT_TITLE,
         description: YOU_EXTRACT_DESCRIPTION,
-        input_schema: clean_object_schema::<FanoutExtractInput>(true),
-        output_schema: clean_object_schema::<FanoutExtractOutput>(false),
+        input_schema: clean_object_schema::<ExtractInput>(true),
+        output_schema: clean_object_schema::<ExtractOutput>(false),
         read_only_hint: true,
         destructive_hint: false,
         open_world_hint: true,
@@ -246,7 +244,7 @@ pub fn canonical_calibrate_contract() -> CanonicalToolContract {
         description: YOU_CALIBRATE_DESCRIPTION,
         input_schema: json!({"type":"object","required":["target","cases"],"additionalProperties":false,
                 "properties":{"caller_model":{"description":"Exact caller ID for extraction hill climbing. Omit for single-head calibration without a preset comparison.","type":"string","minLength":1,"maxLength":128},
-                "target":{"description":"Use extract_relevance for Atomic. worth_reading is for offline checkpoint experiments only.","type":"string","enum":["worth_reading","extract_relevance"]},
+                "target":{"description":"Use extract_relevance to score page reads. worth_reading is for offline checkpoint experiments only.","type":"string","enum":["worth_reading","extract_relevance"]},
                 "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"array","minItems":1,"maxItems":300,"items":{"type":"object",
                     "required":["doc_kind","text","outcome","group_id"],"additionalProperties":false,
                     "properties":{"split":{"description":"Fit or independent validation. Keep all related cases in one group and split. Validation requires caller_model.","type":"string","enum":["fit","validation"],"default":"fit"},
@@ -257,7 +255,7 @@ pub fn canonical_calibrate_contract() -> CanonicalToolContract {
                 "properties":{"schema_version":{"description":"Version of the calibration response.","const":"d0-v1"},"graduated":{"description":"Whether the correction passed the grouped validation gates.","type":"boolean"},
                 "encoder_fingerprint":{"description":"Checkpoint identity binding the correction.","type":"string"},"target":{"description":"Supervised decision head.","type":"string"},
                 "cases":{"description":"Direct grouped labels; output counts accepted cases.","type":"integer"},"groups":{"description":"Distinct task groups.","type":"integer"},"adapter_token":{"description":"Custom adapter for compatible runtimes, null when not graduated. No signing secret or automatic activation.","type":["string","null"]},
-                "byte_length":{"description":"Custom adapter length in bytes, otherwise null.","type":["integer","null"]},"cv_report":{"description":"Grouped diagnostics. With caller_model, includes control comparisons and independent validation status. May be null for insufficient legacy cases.","type":["object","null"]}}}),
+                "byte_length":{"description":"Custom adapter length in bytes, otherwise null.","type":["integer","null"]},"cv_report":{"description":"Grouped diagnostics. With caller_model, includes control comparisons and independent validation status. May be null for insufficient grouped cases.","type":["object","null"]}}}),
         read_only_hint: true,
         destructive_hint: false,
         open_world_hint: false,

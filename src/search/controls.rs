@@ -1,14 +1,14 @@
 //! Trusted per-request search settings. Never deserialize these from tool arguments.
 use super::{SUPPORTED_COUNTRIES, SUPPORTED_LANGUAGES};
 use crate::schemas::{
-    ExtractionSource, FanoutSubQueryInput, KnowledgeQuery, SafesearchMode, SearchExtractionMode,
+    ExtractionSource, KnowledgeQuery, SafesearchMode, SearchExtractionMode, SearchQuery,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub const SEARCH_META_KEY: &str = "com.you.com/search";
 
-/// Host values replace model settings on every branch, including retries.
+/// Host values replace model settings on the primary request and retries.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchOverrides {
@@ -129,27 +129,27 @@ impl SearchOverrides {
         Ok(())
     }
 
-    pub(crate) fn apply(&self, sub: &mut FanoutSubQueryInput) -> Result<(), String> {
+    pub(crate) fn apply(&self, input: &mut SearchQuery) -> Result<(), String> {
         self.validate()?;
-        sub.count = self.count.or(sub.count);
-        sub.extraction = self.extraction.or(sub.extraction);
-        sub.extraction_source = if matches!(
+        input.count = self.count.or(input.count);
+        input.extraction = self.extraction.or(input.extraction);
+        input.extraction_source = if matches!(
             self.extraction,
             Some(SearchExtractionMode::None | SearchExtractionMode::Highlights)
         ) {
             None
         } else {
-            self.extraction_source.or(sub.extraction_source)
+            self.extraction_source.or(input.extraction_source)
         };
-        sub.crawl_timeout = self.crawl_timeout.or(sub.crawl_timeout);
-        sub.safesearch = self.safesearch.or(sub.safesearch);
+        input.crawl_timeout = self.crawl_timeout.or(input.crawl_timeout);
+        input.safesearch = self.safesearch.or(input.safesearch);
         if let Some(host) = self.knowledge {
-            let k = sub.knowledge.get_or_insert_default();
+            let k = input.knowledge.get_or_insert_default();
             k.mode = host.mode.or(k.mode);
             k.count = host.count.or(k.count);
         }
         if let Some(excluded) = &self.exclude_domains {
-            sub.exclude_domains = Some(excluded.clone());
+            input.exclude_domains = Some(excluded.clone());
         }
         Ok(())
     }

@@ -86,11 +86,6 @@ async fn spawn_mock_you_api() -> (String, Arc<AtomicUsize>) {
                         assert_eq!(req_json["knowledge"], json!({"mode":"pro","count":3}));
                         assert_eq!(req_json["boost_domains"], json!(["snb.ch"]));
                     }
-                    if q_str.contains("dead-branch") {
-                        let gw_to = "HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 7\r\nConnection: close\r\n\r\ntimeout";
-                        let _ = sock.write_all(gw_to.as_bytes()).await;
-                        return;
-                    }
                     let body = if q_str == "engineers in Geneva" {
                         json!({"results":{"knowledge":[{
                             "type":"people", "title":"Engineers in Geneva",
@@ -604,7 +599,12 @@ async fn atomic_stdio_publishes_and_runs_one_query_without_research_state() {
             .keys()
             .all(|k| matches!(k.as_str(), "evidence" | "warnings"))
     );
-    assert_eq!(result.meta.unwrap().0["you/reflex"]["atomic"], "field");
+    let meta = &result.meta.unwrap().0["you/reflex"];
+    assert_eq!(meta["search_calls"], 1);
+    assert_eq!(meta["used_s1"], false);
+    for key in ["queries_proposed", "queries_accepted", "atomic"] {
+        assert!(meta.get(key).is_none());
+    }
     client.cancel().await.unwrap();
 }
 

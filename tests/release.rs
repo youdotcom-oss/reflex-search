@@ -121,7 +121,7 @@ fn bundled_skill_documents_the_actual_calibration_contract() {
 #[test]
 fn web_skill_examples_use_atomic_inputs() {
     use reflex_search::{
-        schemas::{FanoutExtractInput, FanoutSearchInput},
+        schemas::{ExtractInput, SearchInput},
         skills::read_skill_file,
     };
     let skill = read_skill_file("skill://you-web/SKILL.md").unwrap();
@@ -129,9 +129,9 @@ fn web_skill_examples_use_atomic_inputs() {
         .split("```json\n")
         .skip(1)
         .map(|s| s.split("```").next().unwrap());
-    let search: FanoutSearchInput = serde_json::from_str(examples.next().unwrap()).unwrap();
+    let search: SearchInput = serde_json::from_str(examples.next().unwrap()).unwrap();
     assert!(!search.search.query.is_empty() && !search.intent.is_empty());
-    let extract: FanoutExtractInput = serde_json::from_str(examples.next().unwrap()).unwrap();
+    let extract: ExtractInput = serde_json::from_str(examples.next().unwrap()).unwrap();
     assert_eq!(extract.requests.len(), 1);
     assert!(!extract.requests[0].document_intent.is_empty());
     assert!(examples.next().is_none());
@@ -197,10 +197,8 @@ fn download_plan_contains_the_complete_model_bundle() {
 #[test]
 fn single_query_defaults_and_retry_budget_agree_across_entry_points() {
     let raw = json!({"query":"\"exact phrase\" source"});
-    let prep = reflex_search::search::prepare_fanout_sub_query(
-        &serde_json::from_value(raw.clone()).unwrap(),
-    )
-    .unwrap();
+    let prep = reflex_search::search::prepare_search(&serde_json::from_value(raw.clone()).unwrap())
+        .unwrap();
     assert_eq!(prep.body["count"], 5);
     for limit in [1, 2] {
         let mut args = raw.clone();
@@ -209,17 +207,14 @@ fn single_query_defaults_and_retry_budget_agree_across_entry_points() {
             None,
             args,
             PlanContext {
-                max_branches: Some(limit),
+                max_search_requests: Some(limit),
                 ..Default::default()
             },
         ) else {
             panic!("plan rejected")
         };
-        let [query] = state.branches.as_slice() else {
-            panic!("expected one query")
-        };
-        assert_eq!(query.primary_body, prep.body);
-        assert_eq!(query.relaxed_fallback_body.is_some(), limit == 2);
+        assert_eq!(state.primary_body, prep.body);
+        assert_eq!(state.relaxed_fallback_body.is_some(), limit == 2);
     }
 }
 
@@ -246,9 +241,9 @@ fn retired_search_progress_is_rejected() {
 }
 
 #[test]
-fn non_model_catalog_cannot_reactivate_old_policy_or_resign_it() {
+fn incompatible_checkpoint_cannot_supply_adapter_policy() {
     use reflex_search::adapter::*;
-    let cal = json!({"encoder_fingerprint":"old", "model_adapters":{"mercury-3":{"v":1,"kid":"k1","encoder_fingerprint":"old","preset_slug":"mercury-3","policy":{"doc_meets_intent_floor":0.43}}}});
+    let cal = json!({"encoder_fingerprint":"old", "model_adapters":{"mercury-3":{"v":1,"encoder_fingerprint":"old","preset_slug":"mercury-3","policy":{"doc_meets_intent_floor":0.43}}}});
     assert!(resolve_artifact_model_adapter(Some(&cal), "mercury-3").is_none());
     assert!(
         read_reflex_adapter_resource_with_artifact(Some(&cal), "reflex://adapters/model/mercury-3")
@@ -260,7 +255,7 @@ fn non_model_catalog_cannot_reactivate_old_policy_or_resign_it() {
 fn muse_callers_default_to_identity_even_with_a_nonidentity_consensus() {
     let fp = reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT;
     let cal = json!({"encoder_fingerprint":fp,"consensus_shift":{
-        "v":1,"kid":"k1","encoder_fingerprint":fp,"preset_slug":"shared",
+        "v":1,"encoder_fingerprint":fp,"preset_slug":"shared",
         "extract_relevance":{"delta_b":0.08}
     }});
     let route = |name| resolve(Some(&cal), Some(name), None, None, None);
@@ -282,7 +277,7 @@ fn muse_callers_default_to_identity_even_with_a_nonidentity_consensus() {
 fn explicit_identity_overrides_an_automatically_selected_caller() {
     let fp = reflex_search::adapter::CURRENT_ENCODER_FINGERPRINT;
     let cal = json!({"encoder_fingerprint":fp, "model_adapters":{
-        "mercury-3":{"v":1,"kid":"k1","encoder_fingerprint":fp,"preset_slug":"mercury-3","policy":{"doc_meets_intent_floor":0.43}}
+        "mercury-3":{"v":1,"encoder_fingerprint":fp,"preset_slug":"mercury-3","policy":{"doc_meets_intent_floor":0.43}}
     }});
     let route = |preset| {
         resolve(Some(&cal), Some("mercury-3"), None, preset, None)

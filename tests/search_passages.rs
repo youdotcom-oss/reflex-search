@@ -1,5 +1,5 @@
 use reflex_search::pipeline::{
-    PlanContext, SearchPlanOutcome, ToolWireResponse, UpstreamSearchBranchResponse, search_plan,
+    PlanContext, SearchPlanOutcome, ToolWireResponse, UpstreamSearchResponse, search_plan,
     search_reduce,
 };
 use serde_json::{Value, json};
@@ -47,22 +47,16 @@ fn search_for(intent: &str, web: Vec<Value>) -> ToolWireResponse {
     ) else {
         panic!("expected plan")
     };
-    assert_eq!(state.branches.len(), 1);
-    let responses: Vec<_> = state
-        .branches
-        .iter()
-        .map(|branch| UpstreamSearchBranchResponse {
-            branch_idx: branch.branch_idx,
-            executed_query: None,
-            used_relaxed_retry: false,
-            calls_made: 1,
-            data: json!({"results":{"web":items}}),
-            billed: None,
-            fatal_error: None,
-            recoverable_error: None,
-        })
-        .collect();
-    search_reduce(None, *state, &responses)
+    let response = UpstreamSearchResponse {
+        executed_query: None,
+        used_relaxed_retry: false,
+        calls_made: 1,
+        data: json!({"results":{"web":items}}),
+        billed: None,
+        fatal_error: None,
+        recoverable_error: None,
+    };
+    search_reduce(*state, &response)
 }
 
 #[test]

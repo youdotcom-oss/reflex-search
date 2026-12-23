@@ -20,7 +20,12 @@ async fn run(codes: &'static [u16], cap: usize, extract_source: Option<&str>) ->
             let status = codes.get(n).copied().unwrap_or(200);
             n += 1;
             let body = r#"{"results":{"web":[],"knowledge":[{"type":"people","data":{"rows":[{"name":"Example"}],"total_rows":1,"truncated":false},"attribution":["Example publisher"]}]},"contents":{"full_page":{"markdown":"cached"}}}"#;
-            let hdr = if status == 200 {
+            let body = if status == 206 {
+                r#"{"results":null}"#
+            } else {
+                body
+            };
+            let hdr = if (200..300).contains(&status) {
                 "X-YDC-Usage: {\"v\":1,\"usage\":[{\"sku\":\"search\",\"count\":1}]}\r\n"
             } else {
                 ""
@@ -54,7 +59,7 @@ async fn run(codes: &'static [u16], cap: usize, extract_source: Option<&str>) ->
         req.args["knowledge"] = json!({"mode":"pro"});
     }
     req.context = Some(ExecuteContext {
-        max_branches: Some(cap),
+        max_search_requests: Some(cap),
         debug_exchanges: true,
         ..Default::default()
     });
@@ -109,12 +114,30 @@ async fn data_only_pro_card_preserves_citation_attribution() {
     assert_eq!(r.telemetry.citations[0].attribution, ["Example publisher"]);
 }
 #[tokio::test]
-async fn max_branches_one_bounds_transport_retries() {
+async fn max_search_requests_one_bounds_transport_retries() {
     let r = run(&[429, 200], 1, None).await;
     assert!(r.is_error);
     assert_eq!(r.telemetry.searches_used, 1);
     assert_eq!(r.telemetry.exchanges.unwrap()[0].status_code, Some(429));
 }
+#[test]
+fn unknown_search_limits_cannot_disable_the_cap() {
+    for field in ["max_branches", "max_search_request"] {
+        assert!(serde_json::from_value::<ExecuteContext>(json!({field: 0})).is_err());
+    }
+}
+
+#[tokio::test]
+async fn malformed_search_is_not_retried_as_an_empty_result() {
+    let r = run(&[206, 200], 2, None).await;
+    assert!(r.is_error);
+    assert_eq!(r.telemetry.searches_used, 1);
+    assert_eq!(
+        r.meta.unwrap()["you/usage"]["billed"]["usage"][0]["count"],
+        1
+    );
+}
+
 #[tokio::test]
 async fn quoted_retry_shares_transport_budget() {
     let r = run(&[502, 200, 403], 2, None).await;

@@ -1,6 +1,5 @@
 //! Unigram and bigram BM25 sliding-window selector and batch character-budget calculator.
 
-use crate::schemas::PerceivedDifficulty;
 use std::collections::{HashMap, HashSet};
 
 const STOPWORDS: &[&str] = &[
@@ -229,21 +228,11 @@ pub fn select_bm25_judge_snippets(
 /// Retains document lead context and slides a unigram+bigram BM25 window over oversized markdown,
 /// unlocking two disjoint windows only when `max_chars >= 4500`, the document is `>= 1.8x` budget,
 /// and a distant window outside single-window reach either covers missing query terms
-/// (`>= 0.30 * best_score`) or clears the secondary-peak bar (`0.58` default, `0.45` on `Hard`).
+/// (`>= 0.30 * best_score`) or clears the secondary-peak bar (`0.58` by default).
 pub fn select_bm25_window(
     markdown: &str,
     focus_query: Option<&str>,
     max_chars: usize,
-    difficulty: PerceivedDifficulty,
-) -> Bm25WindowSelection {
-    select_bm25_window_with_override(markdown, focus_query, max_chars, difficulty, None)
-}
-
-pub fn select_bm25_window_with_override(
-    markdown: &str,
-    focus_query: Option<&str>,
-    max_chars: usize,
-    difficulty: PerceivedDifficulty,
     secondary_peak_ratio_override: Option<f64>,
 ) -> Bm25WindowSelection {
     let offs = char_offsets(markdown);
@@ -389,11 +378,7 @@ pub fn select_bm25_window_with_override(
             }
         }
 
-        let peak_ratio = if difficulty == PerceivedDifficulty::Hard {
-            0.45
-        } else {
-            secondary_peak_ratio_override.unwrap_or(0.58)
-        };
+        let peak_ratio = secondary_peak_ratio_override.unwrap_or(0.58);
         let mut best_comp_idx: Option<usize> = None;
         let mut best_comp_score = 0.0f64;
         let mut best_peak_idx: Option<usize> = None;

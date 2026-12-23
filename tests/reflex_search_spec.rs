@@ -6,8 +6,7 @@ use reflex_search::{
     page_cache::PublicPageLru,
     pipeline::{
         ExtractPlanOutcome, PlanContext, SearchPlanOutcome, UpstreamExtractSlotResponse,
-        UpstreamSearchBranchResponse, extract_plan, extract_reduce_shared, search_plan,
-        search_reduce,
+        UpstreamSearchResponse, extract_plan, extract_reduce_shared, search_plan, search_reduce,
     },
     s1_engine::S1Engine,
     tool_specs::{ToolProjection, canonical_tool_contracts, project_tool_contracts},
@@ -172,7 +171,7 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_and_model_adapters() {
         "query":"SNB policy rate"
         }),
         PlanContext {
-            max_branches: Some(0),
+            max_search_requests: Some(0),
             ..PlanContext::default()
         },
     );
@@ -193,36 +192,27 @@ fn sans_io_search_plan_and_reduce_enforce_budgets_and_model_adapters() {
     let SearchPlanOutcome::Ready { state } = planned else {
         panic!("expected Ready search plan");
     };
-    assert_eq!(state.branches.len(), 1);
-    for b in &state.branches {
-        assert!(b.primary_body.get("knowledge").is_none());
-        assert!(b.relaxed_fallback_body.is_some());
-    }
+    assert!(state.primary_body.get("knowledge").is_none());
+    assert!(state.relaxed_fallback_body.is_some());
+    let response = UpstreamSearchResponse {
+        executed_query: Some(state.normalized_query.clone()),
+        used_relaxed_retry: false,
+        calls_made: 1,
+        data: json!({
+            "results": {
+                "web": [{
+                    "url": "https://sec.gov/Archives/edgar/data/seg-0.htm",
+                    "title": "Form 10-K Segment 0",
+                    "contents": { "highlights": ["Operating margin reached 34.2%."] }
+                }]
+            }
+        }),
+        billed: Some(json!({ "v": 1, "usage": [{ "sku": "web_search", "count": 1 }] })),
+        fatal_error: None,
+        recoverable_error: None,
+    };
 
-    let mock_responses: Vec<UpstreamSearchBranchResponse> = state
-        .branches
-        .iter()
-        .map(|b| UpstreamSearchBranchResponse {
-            branch_idx: b.branch_idx,
-            executed_query: Some(b.normalized_query.clone()),
-            used_relaxed_retry: false,
-            calls_made: 1,
-            data: json!({
-                "results": {
-                    "web": [{
-                        "url": format!("https://sec.gov/Archives/edgar/data/seg-{}.htm", b.branch_idx),
-                        "title": format!("Form 10-K Segment {}", b.branch_idx),
-                        "contents": { "highlights": ["Operating margin reached 34.2%."] }
-                    }]
-                }
-            }),
-            billed: Some(json!({ "v": 1, "usage": [{ "sku": "web_search", "count": 1 }] })),
-            fatal_error: None,
-            recoverable_error: None,
-        })
-        .collect();
-
-    let reduced = search_reduce(None, *state, &mock_responses);
+    let reduced = search_reduce(*state, &response);
     assert!(!reduced.is_error);
     let sc = reduced.structured_content.unwrap();
     assert_eq!(sc["adapter_applied"], json!("muse-wonder-1.0"));
@@ -257,7 +247,11 @@ fn extraction_rejects_progress_invalid_batch_sizes_and_missing_intents() {
 
 #[test]
 fn extract_schema_advertises_an_optional_blend_default() {
-    let schema = reflex_search::tool_specs::canonical_extract_contract().input_schema;
+    let contract = reflex_search::tool_specs::canonical_extract_contract();
+    let fields = &contract.output_schema["properties"]["results"]["items"]["properties"];
+    assert!(fields.get("intent_match_score").is_some());
+    assert!(fields.get("read_payoff_prob").is_none());
+    let schema = contract.input_schema;
     let item = &schema["properties"]["requests"]["items"];
     let source = &item["properties"]["extraction_source"];
     assert_eq!(source["default"], "blend");
@@ -391,7 +385,74 @@ fn sans_io_extract_plan_and_reduce_enforce_ssrf_lru_cache_and_recovery_hints() {
 }
 
 #[test]
-fn c_abi_ffi_roundtrips_tool_contracts_search_plan_and_bm25_cleanly() {
+fn ffi_search_plans_one_request_and_reduces_one_response() {
+    fn call(op: &str, request: Value) -> Option<Value> {
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let mut len = 0;
+        unsafe {
+            let ptr = reflex_search_call(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                op.len() as u64,
+                bytes.as_ptr(),
+                bytes.len() as u64,
+                &mut len,
+            );
+            if ptr.is_null() {
+                assert_eq!(len, 0);
+                return None;
+            }
+            let result = serde_json::from_slice(std::slice::from_raw_parts(ptr, len as usize));
+            reflex_search_buf_free(ptr, len);
+            Some(result.unwrap())
+        }
+    }
+    let args = json!({"intent":"Verify a filing", "query":"\"exact phrase\" filing"});
+    let plan = call(
+        "search_plan",
+        json!({"args":args,"context":{"max_search_requests":1,"adapter_token":"private"}}),
+    )
+    .unwrap();
+    assert_eq!(plan["status"], "ready");
+    let state = &plan["state"];
+    assert_eq!(state["primary_body"]["query"], args["query"]);
+    assert!(state.get("branches").is_none());
+    assert!(state.get("relaxed_fallback_body").is_none());
+    assert!(!state.to_string().contains("private"));
+    let response = json!({"data":{"results":{"web":[]}}});
+    let result = call("search_reduce", json!({"state":state, "response":response})).unwrap();
+    assert_eq!(result["is_error"], false);
+    assert!(result["structured_content"]["zero_result_guidance"].is_string());
+    for invalid in [
+        json!([]),
+        json!({}),
+        json!({"data":null}),
+        json!({"branch_idx":0,"data":{}}),
+    ] {
+        let output = call("search_reduce", json!({"state":state,"response":invalid}));
+        assert!(
+            output.is_none_or(|out| out["is_error"] == true),
+            "{invalid}"
+        );
+    }
+    assert!(
+        call(
+            "search_reduce",
+            json!({"state":state,"responses":[response]})
+        )
+        .is_none()
+    );
+    assert!(
+        call(
+            "search_plan",
+            json!({"args":args,"context":{"max_branches":0}})
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn c_abi_ffi_roundtrips_tool_contracts_and_bm25_cleanly() {
     unsafe {
         let req = br#"{"format":"open_ai_chat","include_output_schema":false}"#;
         let mut out_len = 0u64;
@@ -455,13 +516,9 @@ fn handles_multibyte_utf8_tokens_without_panicking_in_operator_normalization() {
     let SearchPlanOutcome::Ready { state } = planned else {
         panic!("expected Ready search plan on multibyte UTF-8 queries");
     };
-    assert_eq!(state.branches.len(), 1);
-    assert_eq!(
-        state.branches[0].primary_body["include_domains"],
-        json!(["snb.ch"])
-    );
-    assert_eq!(state.branches[0].primary_body["language"], json!("FR"));
-    assert_eq!(state.branches[0].primary_body["country"], json!("CH"));
+    assert_eq!(state.primary_body["include_domains"], json!(["snb.ch"]));
+    assert_eq!(state.primary_body["language"], json!("FR"));
+    assert_eq!(state.primary_body["country"], json!("CH"));
 }
 
 #[test]
@@ -480,6 +537,18 @@ fn model_catalog_identity_and_active_routes() {
     let original: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("calibration.json")).unwrap()).unwrap();
     assert_eq!(cal, &original, "the catalog must load without SDK overlays");
+    let active_policy = |wire: &Value| {
+        let mut policy = wire["policy"].clone();
+        if let Some(fields) = policy.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "bm25_secondary_peak_ratio" | "bare_root_min_score" | "doc_meets_intent_floor"
+                )
+            });
+        }
+        policy
+    };
     let checkpoint = cal["model_adapters"].as_object().unwrap();
     assert_eq!(checkpoint.len(), 20);
     let (_, _, catalog) =
@@ -496,7 +565,7 @@ fn model_catalog_identity_and_active_routes() {
         assert_eq!(entry["identity"], ad.is_identity(), "{slug}");
         if let Some(wire) = checkpoint.get(slug) {
             let direct = parse_wire_payload_value(wire).unwrap();
-            assert_eq!(entry["policy"], wire["policy"], "{slug}");
+            assert_eq!(entry["policy"], active_policy(wire), "{slug}");
             let state = direct
                 .extract_relevance
                 .as_ref()
@@ -547,7 +616,7 @@ fn model_catalog_identity_and_active_routes() {
         assert!(route(Some("identity")).is_identity());
         assert_eq!(
             resource["policy"],
-            original["model_adapters"][slug]["policy"]
+            active_policy(&original["model_adapters"][slug])
         );
         assert_eq!(
             builtin.policy.doc_meets_intent_floor,
@@ -897,10 +966,8 @@ fn empty_search_and_unsupported_tokens_behave_safely() {
         panic!("expected Ready");
     };
     let out_rev = search_reduce(
-        Some(&engine),
         (*state).clone(),
-        &[UpstreamSearchBranchResponse {
-            branch_idx: 0,
+        &UpstreamSearchResponse {
             executed_query: Some("\"zqx991823 nonexistent phrase\"".to_string()),
             used_relaxed_retry: false,
             calls_made: 1,
@@ -908,15 +975,13 @@ fn empty_search_and_unsupported_tokens_behave_safely() {
             recoverable_error: None,
             fatal_error: None,
             data: json!({ "results": { "web": [], "knowledge": [] } }),
-        }],
+        },
     );
     assert!(out_rev.structured_content.unwrap()["zero_result_guidance"].is_string());
 
     let out_stop = search_reduce(
-        Some(&engine),
         *state,
-        &[UpstreamSearchBranchResponse {
-            branch_idx: 0,
+        &UpstreamSearchResponse {
             executed_query: Some("zqx991823 nonexistent phrase".to_string()),
             used_relaxed_retry: true,
             calls_made: 2,
@@ -924,7 +989,7 @@ fn empty_search_and_unsupported_tokens_behave_safely() {
             recoverable_error: None,
             fatal_error: None,
             data: json!({ "results": { "web": [], "knowledge": [] } }),
-        }],
+        },
     );
     assert!(
         out_stop
@@ -1230,7 +1295,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
             .contains("x402")
     );
 
-    // 3. Internal VPC Gateway mode (`execute` router + keyless passthrough headers + atomic `max_branches` cap + explicit extract source + header-free `exchanges`)
+    // 3. Internal VPC Gateway mode (`execute` router + keyless passthrough headers + atomic `max_search_requests` cap + explicit extract source + header-free `exchanges`)
     let mut internal_headers = BTreeMap::new();
     internal_headers.insert("X-Tenant-Id".to_string(), "tenant-42".to_string());
     internal_headers.insert(
@@ -1283,7 +1348,7 @@ async fn black_box_runtime_and_ffi_execute_public_oauth_and_internal_gateway_mod
             }),
             context: Some(ExecuteContext {
                 caller_model: None,
-                max_branches: Some(2),
+                max_search_requests: Some(2),
                 search_overrides: serde_json::from_value(
                     json!({"count":3,"knowledge":{"mode":"pro"}}),
                 )

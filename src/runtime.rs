@@ -8,7 +8,7 @@
 use crate::page_cache::PublicPageLru;
 use crate::pipeline::{
     ExtractPlanOutcome, PlanContext, PruneTraceEvent, SearchPlanOutcome, ToolWireResponse,
-    UpstreamExtractSlotResponse, UpstreamSearchBranchResponse, calibrate, extract_plan,
+    UpstreamExtractSlotResponse, UpstreamSearchResponse, calibrate, extract_plan,
     extract_reduce_shared, search_plan, search_reduce,
 };
 use crate::s1_engine::S1Engine;
@@ -134,7 +134,7 @@ pub struct RuntimeConfig {
     pub s1_max_concurrency: usize,
     /// Total permit wait budget before an explicit error (`REFLEX_S1_ACQUIRE_TIMEOUT_MS`,
     /// default `120_000`). The permit is held only around S1 compute, never
-    /// across the upstream HTTP fan-out, so this governs contention for CPU work rather than network wait.
+    /// across the upstream HTTP requests, so this governs contention for CPU work rather than network wait.
     pub s1_acquire_timeout_ms: u64,
 }
 
@@ -235,9 +235,9 @@ pub struct ExecuteEndpoints {
 
 /// Optional per-call execution context, adapter selection, budget cap, and debug controls.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ExecuteContext {
-    /// Trusted settings for every branch, separate from model arguments.
+    /// Trusted settings for the query and any retry, separate from model arguments.
     pub search_overrides: crate::search::SearchOverrides,
     /// Active System-2 model slug (e.g. `"glm-5.4"`, `"qwen3.8-flash"`, or `"youdotcom/qwen3.8-flash"`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -256,7 +256,7 @@ pub struct ExecuteContext {
     pub bypass_page_cache: bool,
     /// Hard upper bound on upstream `/v1/search` calls for this tool invocation (including 0-result retries).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_branches: Option<usize>,
+    pub max_search_requests: Option<usize>,
     /// When `true`, populates `telemetry.exchanges` with header-stripped upstream HTTP traces.
     pub debug_exchanges: bool,
 }
@@ -394,16 +394,13 @@ pub struct ExecuteTelemetry {
     pub extract_calls: usize,
     /// Unique requested URL slots that executed an upstream `/v1/extract` HTTP 2xx fetch.
     pub extract_urls_used: usize,
-    /// `true` when `context.max_branches == Some(0)` short-circuited execution.
+    /// `true` when `context.max_search_requests == Some(0)` short-circuited execution.
     pub budget_exhausted: bool,
     /// Cumulative admission wait across encoder stages. Excludes network and execution.
     #[serde(default)]
     pub s1_queue_ms: u64,
     /// Reduction admission failed. Set only on errors, never on a successful fallback.
     pub s1_degraded_concurrency: bool,
-    /// Plan admission failed before dispatch.
-    #[serde(default)]
-    pub s1_plan_admission_degraded: bool,
     /// Normalized citations emitted by this call.
     pub citations: Vec<CitationItem>,
     /// Structured extraction selection events.
@@ -411,15 +408,12 @@ pub struct ExecuteTelemetry {
     /// Header-stripped HTTP exchanges (present only when `context.debug_exchanges == true`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exchanges: Option<Vec<DebugHttpExchange>>,
-    /// Per-stage S1 compute timing + forward-pass accounting for the plan stage (present when S1 ran).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub s1_plan: Option<S1StagePerf>,
     /// Per-stage S1 compute timing + forward-pass accounting for the reduce stage (present when S1 ran).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s1_reduce: Option<S1StagePerf>,
 }
 
-/// Wall-clock compute time and forward-pass/token accounting for one S1 stage (plan or reduce).
+/// Wall-clock compute time and forward-pass/token accounting for extraction scoring.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct S1StagePerf {
     /// Wall milliseconds spent in the stage's S1 compute (excludes permit wait and network).
@@ -704,7 +698,7 @@ impl ReflexRuntime {
 
     /// Currently free S1 compute permits. Test-only hook for the admission invariant: while
     /// upstream requests are in flight, all permits must be free (permits are held only around
-    /// encoder compute, never across the HTTP fan-out). Gated behind the `test-hooks` feature.
+    /// encoder compute, never across the HTTP requests). Gated behind the `test-hooks` feature.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn s1_available_permits(&self) -> usize {
@@ -780,9 +774,9 @@ impl ReflexRuntime {
     /// Acquires an S1 *compute* permit against the call's **shared wait budget** (only time spent
     /// waiting for a permit is charged, summed across stages; network/compute time is never charged).
     /// A free permit is always taken immediately at zero cost — so a zero budget means "never wait",
-    /// not "never use S1". Privacy, explicit no-engine mode and Atomic Field searches skip compute.
+    /// not "never use S1". Search does not acquire an encoder permit.
     /// The permit is held ONLY around a compute stage that runs the encoder, never across the HTTP
-    /// fan-out. `s1_engine::sched` already bounds in-flight forward passes process-wide, so this
+    /// requests. `s1_engine::sched` already bounds in-flight forward passes process-wide, so this
     /// semaphore is an admission/overload valve, not the CPU guard.
     pub(crate) async fn acquire_s1_compute_permit(
         &self,
@@ -830,7 +824,7 @@ impl ReflexRuntime {
                 .or_else(|| defaults.default_adapter_preset.clone()),
             meta_adapter: ctx.and_then(|c| c.meta_adapter.clone()),
 
-            max_branches: ctx.and_then(|c| c.max_branches),
+            max_search_requests: ctx.and_then(|c| c.max_search_requests),
             artifact_cal: self.artifact_cal.clone(),
         };
         (plan_ctx, bypass_page_cache, debug_exchanges)
@@ -958,6 +952,7 @@ impl ReflexRuntime {
             return ExecuteResponse::simple_error(format!("Error: {msg}"), None);
         }
 
+        let request_limit = plan_ctx.max_search_requests.unwrap_or(usize::MAX);
         let state = match search_plan(self.s1_engine.as_deref(), req.args, plan_ctx) {
             SearchPlanOutcome::Ready { state } => *state,
             SearchPlanOutcome::BudgetExhausted => {
@@ -977,17 +972,13 @@ impl ReflexRuntime {
         };
 
         let mut budget = SearchBudget {
-            remaining: state.context.max_branches.unwrap_or(usize::MAX),
+            remaining: request_limit,
             ..Default::default()
-        };
-        let [branch] = state.branches.as_slice() else {
-            return ExecuteResponse::simple_error("Error: expected a single search plan", None);
         };
         let exchange_sink = debug_exchanges.then(|| Mutex::new(Vec::new()));
         let mut fatal_detail = None;
         let mut answered_searches = 0;
-        let mut response = UpstreamSearchBranchResponse {
-            branch_idx: 0,
+        let mut response = UpstreamSearchResponse {
             executed_query: None,
             used_relaxed_retry: false,
             calls_made: 0,
@@ -996,8 +987,7 @@ impl ReflexRuntime {
             fatal_error: None,
             recoverable_error: None,
         };
-        for body in std::iter::once(&branch.primary_body).chain(branch.relaxed_fallback_body.iter())
-        {
+        for body in std::iter::once(&state.primary_body).chain(state.relaxed_fallback_body.iter()) {
             if budget.remaining == 0 {
                 break;
             }
@@ -1024,7 +1014,15 @@ impl ReflexRuntime {
                     response.executed_query = body["query"].as_str().map(str::to_owned);
 
                     response.data = data;
-                    if count_search_hits(&response.data) > 0 {
+                    // Only a valid, empty result can trigger a relaxed query.
+                    let Ok(results) = response.results() else {
+                        break;
+                    };
+                    if ["web", "news", "knowledge"].iter().any(|key| {
+                        results[*key]
+                            .as_array()
+                            .is_some_and(|items| !items.is_empty())
+                    }) {
                         break;
                     }
                 }
@@ -1042,8 +1040,7 @@ impl ReflexRuntime {
         let searches_used = budget.sent;
         response.calls_made = searches_used;
         response.billed = budget.billed.clone();
-        let reduced =
-            tokio::task::spawn_blocking(move || search_reduce(None, state, &[response])).await;
+        let reduced = tokio::task::spawn_blocking(move || search_reduce(state, &response)).await;
         let wire = reduced.unwrap_or_else(|e| {
             billed_error(
                 "search",
@@ -1117,7 +1114,6 @@ impl ReflexRuntime {
             let mut cache = self.page_cache.lock().expect("page_cache lock");
             extract_plan(active_s1.as_deref(), &mut cache, raw_args, plan_ctx)
         };
-        let s1_plan_perf: Option<S1StagePerf> = None;
 
         let state = match plan_out {
             ExtractPlanOutcome::Ready { state } => *state,
@@ -1255,7 +1251,6 @@ impl ReflexRuntime {
                 );
                 r.telemetry.s1_degraded_concurrency = true;
                 r.telemetry.s1_queue_ms = queued.as_millis() as u64;
-                r.telemetry.s1_plan = s1_plan_perf;
                 r.telemetry.exchanges =
                     exchange_sink.map(|s| s.lock().expect("exchanges lock").clone());
                 r.telemetry.extract_calls =
@@ -1270,8 +1265,6 @@ impl ReflexRuntime {
             None
         };
         let cache_arc = self.page_cache.clone();
-        let reduce_perf_slot: Arc<Mutex<Option<S1StagePerf>>> = Arc::new(Mutex::new(None));
-        let reduce_perf_w = reduce_perf_slot.clone();
         let reduced = tokio::task::spawn_blocking(move || {
             let had_s1 = eng_for_reduce.is_some();
             if had_s1 {
@@ -1284,25 +1277,27 @@ impl ReflexRuntime {
             } else {
                 extract_reduce_shared(eng_for_reduce.as_deref(), &cache_arc, state, &responses)
             };
-            if had_s1 {
-                *reduce_perf_w.lock().expect("reduce perf lock") = Some(S1StagePerf {
-                    ms: t0.elapsed().as_millis() as u64,
-                    stats: take_s1_stage_stats(),
-                });
-            }
+            let perf = had_s1.then(|| S1StagePerf {
+                ms: t0.elapsed().as_millis() as u64,
+                stats: take_s1_stage_stats(),
+            });
             drop(reduce_permit);
-            out
+            (out, perf)
         })
         .await;
-        let s1_reduce_perf = reduce_perf_slot.lock().expect("reduce perf lock").take();
-
-        let mut wire = reduced.unwrap_or_else(|e| {
-            billed_error(
-                "extract",
-                format!("Error: extract_reduce worker panicked: {e}"),
-                billed,
+        let (mut wire, s1_reduce) = reduced.unwrap_or_else(|e| {
+            (
+                billed_error(
+                    "extract",
+                    format!("Error: extract_reduce worker panicked: {e}"),
+                    billed,
+                ),
+                None,
             )
         });
+        if let Some(perf) = &s1_reduce {
+            inject_s1_reduce_meta(&mut wire.meta, perf);
+        }
 
         let citations = wire
             .structured_content
@@ -1325,15 +1320,12 @@ impl ReflexRuntime {
             extract_urls_used,
             budget_exhausted: false,
             s1_degraded_concurrency: false,
-            s1_plan_admission_degraded: false,
             s1_queue_ms: queued.as_millis() as u64,
             citations,
             prune_events: Vec::new(),
             exchanges,
-            s1_plan: s1_plan_perf.clone(),
-            s1_reduce: s1_reduce_perf.clone(),
+            s1_reduce,
         };
-        inject_s1_stages_meta(&mut wire.meta, &s1_plan_perf, &s1_reduce_perf);
         ExecuteResponse::from_wire(wire, telemetry, upstream_err)
     }
 
@@ -1411,12 +1403,6 @@ impl ReflexRuntime {
             ),
         }
     }
-}
-
-fn count_search_hits(data: &Value) -> usize {
-    data["results"]["web"].as_array().map_or(0, Vec::len)
-        + data["results"]["news"].as_array().map_or(0, Vec::len)
-        + data["results"]["knowledge"].as_array().map_or(0, Vec::len)
 }
 
 enum SearchPostErr {
@@ -1759,39 +1745,19 @@ fn parse_error_body_fields(raw: &str) -> (Option<String>, Option<String>) {
     (msg, up)
 }
 
-/// Injects per-stage S1 timing + forward-pass counts into `_meta["you/reflex"]["s1_stages"]`.
-fn inject_s1_stages_meta(
-    meta: &mut Option<Map<String, Value>>,
-    plan: &Option<S1StagePerf>,
-    reduce: &Option<S1StagePerf>,
-) {
-    if plan.is_none() && reduce.is_none() {
-        return;
-    }
-    let mut stages = Map::new();
-    if let Some(p) = plan {
-        stages.insert(
-            "plan".to_string(),
-            serde_json::to_value(p).unwrap_or(Value::Null),
-        );
-    }
-    if let Some(r) = reduce {
-        stages.insert(
-            "reduce".to_string(),
-            serde_json::to_value(r).unwrap_or(Value::Null),
-        );
-    }
-    let total_passes = plan.as_ref().map(|p| p.stats.total_passes()).unwrap_or(0)
-        + reduce.as_ref().map(|r| r.stats.total_passes()).unwrap_or(0);
+fn inject_s1_reduce_meta(meta: &mut Option<Map<String, Value>>, reduce: &S1StagePerf) {
     let map = meta.get_or_insert_with(Map::new);
     let reflex = map
         .entry("you/reflex".to_string())
         .or_insert_with(|| Value::Object(Map::new()));
     if let Some(obj) = reflex.as_object_mut() {
-        obj.insert("s1_stages".to_string(), Value::Object(stages));
+        obj.insert(
+            "s1_stages".to_string(),
+            serde_json::json!({"reduce":reduce}),
+        );
         obj.insert(
             "s1_forward_passes".to_string(),
-            Value::from(total_passes as u64),
+            Value::from(reduce.stats.total_passes() as u64),
         );
     }
 }

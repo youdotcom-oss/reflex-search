@@ -1,34 +1,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Search/read breadth tier: "easy" (1–2 sub-queries), "medium" (3–4 sub-queries), or "hard" (5–12 sub-queries).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum PerceivedDifficulty {
-    Easy,
-    #[default]
-    Medium,
-    Hard,
-}
-
-impl PerceivedDifficulty {
-    pub fn max_subqueries(self) -> usize {
-        match self {
-            Self::Easy => 2,
-            Self::Medium => 4,
-            Self::Hard => 12,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Easy => "easy",
-            Self::Medium => "medium",
-            Self::Hard => "hard",
-        }
-    }
-}
-
 /// Search content mode (default highlights).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
@@ -105,7 +77,7 @@ pub struct KnowledgeList {
     pub truncated: bool,
 }
 
-/// Hybrid control: content-moderation filter (`off`, `moderate`, or `strict`).
+/// Content-moderation filter (`off`, `moderate`, or `strict`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SafesearchMode {
@@ -126,7 +98,7 @@ impl SafesearchMode {
 
 /// Per-query search controls.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct FanoutSubQueryInput {
+pub struct SearchQuery {
     /// One concise search query targeting a fact, source or entity.
     #[schemars(length(min = 1))]
     pub query: String,
@@ -150,14 +122,14 @@ pub struct FanoutSubQueryInput {
     /// Licensed answers (standard). For people or companies use pro, quote names and request one list per query.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub knowledge: Option<KnowledgeQuery>,
-    /// Hybrid control: content-moderation filter (`off`, `moderate`, or `strict`).
+    /// Content-moderation filter (`off`, `moderate`, or `strict`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safesearch: Option<SafesearchMode>,
-    /// Hybrid control (used when `extraction` is `"full_page"`): crawl timeout in seconds (1–60).
+    /// Crawl timeout in seconds (1–60) for `full_page` extraction.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 60))]
     pub crawl_timeout: Option<u8>,
-    /// Hybrid control: domains to exclude (up to 500). Cannot be combined with inline `site:`.
+    /// Domains to exclude (up to 500). Cannot be combined with inline `site:`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 500))]
     pub exclude_domains: Option<Vec<String>>,
@@ -166,9 +138,9 @@ pub struct FanoutSubQueryInput {
 /// Input schema for `you-search` (powered by `reflex-search`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FanoutSearchInput {
+pub struct SearchInput {
     #[serde(flatten)]
-    pub search: FanoutSubQueryInput,
+    pub search: SearchQuery,
     /// Specific evidence this search should find in support of the broader objective. Include relevant constraints.
     #[schemars(length(min = 1))]
     pub intent: String,
@@ -220,7 +192,7 @@ pub enum UnifiedEvidenceItem {
 
 /// Output schema for `you-search`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct FanoutSearchOutput {
+pub struct SearchOutput {
     /// Evidence requested by the caller.
     pub intent: String,
     /// Licensed knowledge and web sources in upstream order.
@@ -276,7 +248,7 @@ impl ParseEffort {
 /// Per-URL request item for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FanoutExtractRequestItem {
+pub struct ExtractRequestItem {
     /// Public http or https webpage or PDF URL to extract.
     pub url: String,
     /// Specific fact, claim, table, or quote sought inside this document.
@@ -304,10 +276,10 @@ pub struct FanoutExtractRequestItem {
 /// Input schema for `you-extract` (powered by `reflex-search`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FanoutExtractInput {
+pub struct ExtractInput {
     /// 1–6 public URLs to extract concurrently, each paired with its `document_intent`.
     #[schemars(length(min = 1, max = 6))]
-    pub requests: Vec<FanoutExtractRequestItem>,
+    pub requests: Vec<ExtractRequestItem>,
 }
 
 /// Recovery action code (`"search_site_scoped"`): run `you-search` with `suggested_query`.
@@ -324,13 +296,13 @@ pub struct ExtractRecoveryHint {
     pub action: ExtractHintAction,
     /// Target domain to search with `site:<domain>`.
     pub domain: String,
-    /// Ready-to-run `site:<domain> ...` sub-query for locating the target subpage via `you-search`.
+    /// Ready-to-run `site:<domain> ...` query for locating the target subpage via `you-search`.
     pub suggested_query: String,
 }
 
 /// Per-document output item for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct FanoutExtractedDocument {
+pub struct ExtractedDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Stable URL identity of the extracted source; absent on failure.
     pub source_id: Option<String>,
@@ -354,9 +326,6 @@ pub struct FanoutExtractedDocument {
     /// Error reason when `extracted` is `false` (e.g. HTTP error or SSRF block).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Optional pre-fetch payoff probability (`0..1`) when available.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read_payoff_prob: Option<f64>,
     /// Optional `search_site_scoped` recovery hint emitted when a bare-root homepage, soft-404, or failed fetch did not meet `document_intent`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<ExtractRecoveryHint>,
@@ -364,7 +333,7 @@ pub struct FanoutExtractedDocument {
 
 /// Output schema for `you-extract`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct FanoutExtractOutput {
+pub struct ExtractOutput {
     /// Adapter resolution warnings, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
@@ -379,7 +348,7 @@ pub struct FanoutExtractOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adapter_stale: Option<bool>,
     /// Per-URL extracted windows, `intent_match_score`, `meets_intent`, and recovery `hint` items.
-    pub results: Vec<FanoutExtractedDocument>,
+    pub results: Vec<ExtractedDocument>,
 }
 
 /// State kind for supervised checkpoint calibration.

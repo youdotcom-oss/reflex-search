@@ -1,4 +1,4 @@
-"""Offline Atomic trace diagnostics. Never print prompts, URLs, grades or task IDs."""
+"""Offline Reflex Search trace diagnostics. Never print prompts, URLs, grades or task IDs."""
 import argparse
 import json
 from collections import Counter, defaultdict

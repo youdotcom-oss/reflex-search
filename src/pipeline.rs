@@ -1,21 +1,19 @@
-//! Sans-I/O execution pipeline (`search_plan`/`search_reduce`, `extract_plan`/`extract_reduce`, `calibrate`)
-//! shared across Rust `stdio` MCP, Bun HTTP MCP (`/mcp/reflex`), and Python `ydc_grounded_inference` (`web_auto`).
+//! Search, extraction and calibration for hosts that manage their own network requests.
 
 use crate::adapter::{ResolvedInboundAdapter, resolve_adapter};
-use crate::bm25::{compute_batch_extract_window_budget, select_bm25_window_with_override};
+use crate::bm25::{compute_batch_extract_window_budget, select_bm25_window};
 use crate::judge::{
     DocToScore, build_extract_recovery_hint_with_floor, score_extracted_docs_with_s1_adapted,
 };
 use crate::page_cache::{PublicPageLru, document_url};
 use crate::s1_engine::S1Engine;
 use crate::schemas::{
-    ExtractFormat, ExtractionSource, FanoutExtractInput, FanoutExtractOutput,
-    FanoutExtractedDocument, FanoutSearchInput, FanoutSearchOutput, FanoutSubQueryInput,
-    PerceivedDifficulty, SearchExtractionMode, UnifiedEvidenceItem,
+    ExtractFormat, ExtractInput, ExtractOutput, ExtractedDocument, ExtractionSource,
+    SearchExtractionMode, SearchInput, SearchOutput, SearchQuery, UnifiedEvidenceItem,
 };
 use crate::search::{
     SearchOverrides, ZERO_RESULT_RETRY_GUIDANCE, dedupe_url_key, domain_of_url,
-    hash_normalized_query_key, prepare_branch, relax_quoted_constraints,
+    hash_normalized_query_key, prepare_search_with_overrides, relax_quoted_constraints,
 };
 use crate::ssrf::assert_public_http_url;
 use crate::usage::{build_you_usage_meta, merge_billed_usage};
@@ -65,6 +63,7 @@ impl ToolWireResponse {
 
 /// Request-scoped host context supplied to `search_plan` and `extract_plan`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PlanContext {
     #[serde(default)]
     pub search_overrides: SearchOverrides,
@@ -78,7 +77,7 @@ pub struct PlanContext {
     pub meta_adapter: Option<String>,
     /// Optional request-level search budget remaining (`None` = unbudgeted; `Some(0)` = exhausted).
     #[serde(default)]
-    pub max_branches: Option<usize>,
+    pub max_search_requests: Option<usize>,
     /// Loaded artifact calibration supplied by the runtime **independent of S1 admission**, so
     /// adapter policy (ceilings/floors) is identical whether or not a stage holds an encoder
     /// permit. `#[serde(skip)]`: runtime-provided; Sans-I/O callers pass calibration via the engine.
@@ -87,26 +86,18 @@ pub struct PlanContext {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PlannedSearchBranch {
-    pub branch_idx: usize,
-    pub sub_query: FanoutSubQueryInput,
-    pub normalized_query: String,
-    pub q_hash: String,
-    pub primary_body: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub relaxed_query: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub relaxed_fallback_body: Option<Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchPlanState {
     pub intent: String,
     pub adapter_applied: Option<String>,
     pub adapter_stale: Option<bool>,
     pub warnings: Vec<String>,
-    pub context: PlanContext,
-    pub branches: Vec<PlannedSearchBranch>,
+    pub normalized_query: String,
+    pub q_hash: String,
+    pub primary_body: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relaxed_fallback_body: Option<Value>,
+    pub extraction: SearchExtractionMode,
+    pub extraction_source: Option<ExtractionSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,8 +109,8 @@ pub enum SearchPlanOutcome {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UpstreamSearchBranchResponse {
-    pub branch_idx: usize,
+#[serde(deny_unknown_fields)]
+pub struct UpstreamSearchResponse {
     #[serde(default)]
     pub executed_query: Option<String>,
     #[serde(default)]
@@ -134,6 +125,27 @@ pub struct UpstreamSearchBranchResponse {
     pub fatal_error: Option<String>,
     #[serde(default)]
     pub recoverable_error: Option<String>,
+}
+
+impl UpstreamSearchResponse {
+    pub(crate) fn results(&self) -> Result<&Value, &str> {
+        if let Some(error) = self
+            .fatal_error
+            .as_deref()
+            .or(self.recoverable_error.as_deref())
+        {
+            return Err(error);
+        }
+        let results = &self.data["results"];
+        if !results.is_object()
+            || ["web", "news", "knowledge"]
+                .iter()
+                .any(|key| results.get(*key).is_some_and(|items| !items.is_array()))
+        {
+            return Err("Invalid upstream search results.");
+        }
+        Ok(results)
+    }
 }
 
 fn default_one() -> usize {
@@ -226,7 +238,7 @@ impl PlanContext {
     }
 }
 
-fn branch_hash(prep: &crate::search::PreparedSubQuery) -> String {
+fn search_hash(prep: &crate::search::PreparedSearch) -> String {
     let mut body = prep.body.clone();
     body["query"] = Value::String(prep.query.to_ascii_lowercase());
 
@@ -245,7 +257,7 @@ pub fn search_plan(
         coerce_array_field(fields, "exclude_domains", true);
     }
 
-    let mut parsed: FanoutSearchInput = match serde_json::from_value(raw_args) {
+    let mut parsed: SearchInput = match serde_json::from_value(raw_args) {
         Ok(v) => v,
         Err(e) => {
             return SearchPlanOutcome::Error {
@@ -264,7 +276,7 @@ pub fn search_plan(
             response: ToolWireResponse::error("Error: query and intent must be nonempty."),
         };
     }
-    if ctx.max_branches == Some(0) {
+    if ctx.max_search_requests == Some(0) {
         return SearchPlanOutcome::BudgetExhausted;
     }
 
@@ -274,8 +286,8 @@ pub fn search_plan(
     } else {
         None
     };
-    let sub = parsed.search;
-    let prep = match prepare_branch(&sub, &ctx.search_overrides) {
+    let search = parsed.search;
+    let prep = match prepare_search_with_overrides(&search, &ctx.search_overrides) {
         Ok(p) => p,
         Err(e) => {
             return SearchPlanOutcome::Error {
@@ -283,31 +295,25 @@ pub fn search_plan(
             };
         }
     };
-    let q_hash = branch_hash(&prep);
+    let q_hash = search_hash(&prep);
     let primary_body = prep.body;
 
-    let mut relaxed_query = None;
-    let mut relaxed_fallback_body = None;
-    if ctx.max_branches != Some(1) && sub.query.contains('"') {
-        let rq = relax_quoted_constraints(&sub.query);
-        if !rq.is_empty() && rq != sub.query {
-            let mut retry_sub = sub.clone();
-            retry_sub.query = rq;
-            if let Ok(retry_prep) = prepare_branch(&retry_sub, &ctx.search_overrides) {
-                relaxed_query = Some(retry_prep.query);
-                relaxed_fallback_body = Some(retry_prep.body);
-            }
+    let relaxed_fallback_body = if ctx.max_search_requests != Some(1) && search.query.contains('"')
+    {
+        let query = relax_quoted_constraints(&search.query);
+        if query.is_empty() || query == search.query {
+            None
+        } else {
+            let retry = SearchQuery {
+                query,
+                ..search.clone()
+            };
+            prepare_search_with_overrides(&retry, &ctx.search_overrides)
+                .ok()
+                .map(|r| r.body)
         }
-    }
-
-    let branch = PlannedSearchBranch {
-        branch_idx: 0,
-        sub_query: sub,
-        normalized_query: prep.query,
-        q_hash,
-        primary_body,
-        relaxed_query,
-        relaxed_fallback_body,
+    } else {
+        None
     };
     SearchPlanOutcome::Ready {
         state: Box::new(SearchPlanState {
@@ -315,45 +321,40 @@ pub fn search_plan(
             adapter_applied,
             adapter_stale: resolved_adapter.stale.then_some(true),
             warnings: resolved_adapter.warning.into_iter().collect(),
-            context: ctx,
-            branches: vec![branch],
+            normalized_query: prep.query,
+            q_hash,
+            primary_body,
+            relaxed_fallback_body,
+            extraction: search.extraction.unwrap_or_default(),
+            extraction_source: search.extraction_source,
         }),
     }
 }
 
 /// Reduce one final upstream response. A relaxed retry replaces the empty primary result.
 pub fn search_reduce(
-    _engine: Option<&S1Engine>,
     state: SearchPlanState,
-    responses: &[UpstreamSearchBranchResponse],
+    response: &UpstreamSearchResponse,
 ) -> ToolWireResponse {
-    let ([branch], [response]) = (state.branches.as_slice(), responses) else {
-        return ToolWireResponse::error("Error: expected one search response.");
+    let results = match response.results() {
+        Ok(results) => results,
+        Err(error) => {
+            let mut failure = ToolWireResponse::error(format!("Error: {error}"));
+            failure.meta = Some(Map::from_iter([(
+                "you/usage".into(),
+                build_you_usage_meta("search", 0, None, None, None, response.billed.clone()),
+            )]));
+            return failure;
+        }
     };
-    if branch.branch_idx != 0 || response.branch_idx != 0 {
-        return ToolWireResponse::error("Error: unexpected search response index.");
-    }
-    if let Some(error) = response
-        .fatal_error
-        .as_ref()
-        .or(response.recoverable_error.as_ref())
-    {
-        let mut failure = ToolWireResponse::error(format!("Error: {error}"));
-        failure.meta = Some(Map::from_iter([(
-            "you/usage".into(),
-            build_you_usage_meta("search", 0, None, None, None, response.billed.clone()),
-        )]));
-        return failure;
-    }
     let query = response
         .executed_query
         .as_ref()
-        .unwrap_or(&branch.normalized_query);
-    let results = &response.data["results"];
+        .unwrap_or(&state.normalized_query);
     let mut evidence = Vec::new();
     let mut knowledge = HashSet::new();
     const MAX_ITEMS: usize = 12;
-    if branch.primary_body.get("knowledge").is_some() {
+    if state.primary_body.get("knowledge").is_some() {
         for k in results["knowledge"].as_array().into_iter().flatten() {
             let title = k["title"].as_str().unwrap_or_default();
             let description = k["description"].as_str().unwrap_or_default();
@@ -434,7 +435,7 @@ pub fn search_reduce(
     if evidence.iter().any(|item|matches!(item, UnifiedEvidenceItem::WebHighlight{highlights,..} if highlights.is_empty())) {
         warnings.push("Empty highlights indicate a source link only. Use you-extract for required facts not shown.".into());
     }
-    let output = FanoutSearchOutput {
+    let output = SearchOutput {
         intent: state.intent,
         adapter_applied: state.adapter_applied,
         adapter_stale: state.adapter_stale,
@@ -444,7 +445,7 @@ pub fn search_reduce(
             .then(|| ZERO_RESULT_RETRY_GUIDANCE.to_string()),
         evidence,
     };
-    let mode = branch.sub_query.extraction.unwrap_or_default();
+    let mode = state.extraction;
     let crawled = (mode == SearchExtractionMode::FullPage).then(|| {
         results["web"]
             .as_array()
@@ -455,9 +456,7 @@ pub fn search_reduce(
             })
             .count()
     });
-    let source = crawled
-        .and(branch.sub_query.extraction_source)
-        .map(|s| s.as_str());
+    let source = crawled.and(state.extraction_source).map(|s| s.as_str());
     let usage = build_you_usage_meta(
         "search",
         output.evidence.len(),
@@ -467,7 +466,7 @@ pub fn search_reduce(
         merge_billed_usage(std::slice::from_ref(&response.billed)),
     );
     let meta = json!({"you/usage":usage,"you/reflex":{
-        "schema_version":"1.0.0","atomic":"field","queries_proposed":1,"queries_accepted":1,
+        "schema_version":"1.0.0",
         "queries_relaxed":usize::from(response.used_relaxed_retry),"search_calls":response.calls_made.max(1),
         "evidence_returned":output.evidence.len(),"filtered_returns":indices.len()+knowledge.len()-output.evidence.len(),
         "used_s1":false,"s1_backend":"none","s1_latency_ms":0
@@ -576,7 +575,7 @@ pub fn extract_plan(
     raw_args: Value,
     ctx: PlanContext,
 ) -> ExtractPlanOutcome {
-    let parsed: FanoutExtractInput = match serde_json::from_value(raw_args) {
+    let parsed: ExtractInput = match serde_json::from_value(raw_args) {
         Ok(v) => v,
         Err(e) => {
             return ExtractPlanOutcome::Error {
@@ -667,11 +666,10 @@ pub fn extract_plan(
         if can_use_lru && let Some(cached) = page_cache.get(&url, &fmt_refs) {
             cache_hits += 1;
             let windowed_md = if !cached.full_md.is_empty() {
-                select_bm25_window_with_override(
+                select_bm25_window(
                     &cached.full_md,
                     Some(&req.document_intent),
                     per_doc_max_chars,
-                    PerceivedDifficulty::Medium,
                     secondary_peak_override,
                 )
                 .content
@@ -969,11 +967,10 @@ fn extract_reduce_impl(
         }
 
         let windowed_md = if !full_md.is_empty() {
-            select_bm25_window_with_override(
+            select_bm25_window(
                 full_md,
                 Some(&slot.document_intent),
                 state.per_doc_max_chars,
-                PerceivedDifficulty::Medium,
                 secondary_peak_override,
             )
             .content
@@ -1035,7 +1032,7 @@ fn extract_reduce_impl(
         .and_then(|a| a.policy.bare_root_min_score)
         .unwrap_or(0.65);
 
-    let results: Vec<FanoutExtractedDocument> = raw_items
+    let results: Vec<ExtractedDocument> = raw_items
         .into_iter()
         .enumerate()
         .map(|(idx, it)| {
@@ -1053,7 +1050,7 @@ fn extract_reduce_impl(
                 bare_root_floor,
                 it.ssrf_blocked,
             );
-            FanoutExtractedDocument {
+            ExtractedDocument {
                 source_id: it.extracted.then(|| crate::search::source_id(&it.url)),
                 url: it.url,
                 document_intent: it.document_intent,
@@ -1064,7 +1061,6 @@ fn extract_reduce_impl(
                 markdown: it.markdown,
                 html: it.html,
                 error: it.error,
-                read_payoff_prob: None,
                 hint,
             }
         })
@@ -1078,7 +1074,7 @@ fn extract_reduce_impl(
         None
     };
 
-    let structured = FanoutExtractOutput {
+    let structured = ExtractOutput {
         warnings: resolved_adapter.warning.map(|w| vec![w]),
         documents_requested: results.len(),
         documents_meeting_intent: meeting_intent,

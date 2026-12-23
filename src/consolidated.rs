@@ -1,14 +1,6 @@
-//! The canonical Reflex Search search state and candidate spans.
-//!
-//! ```text
-//! title: fanout_summary | text: Intent: ...
-//! Difficulty: ...
-//! Progress: ...
-//! Sub-queries (n): ...
-//! Fused returns (N total):
-//! [#rank] short-url | title — snippet
-//! [knowledge] title (attribution: ...; as_of: ...) — description
-//! ```
+//! Input encoding for offline `worth_reading` calibration on captured search states.
+//! The checkpoint expects its original document label and summary text. Live search does not
+//! construct this state or use it to order sources.
 //!
 //! The state is assembled from independently tokenised pieces (header, then one piece per
 //! candidate that starts with its newline), so a candidate's token ids never depend on its
@@ -51,30 +43,19 @@ pub fn canonical_space(text: &str) -> String {
     result
 }
 
-/// One Gate-2 candidate as the consolidated state sees it.
+/// A captured candidate used to label a calibration example.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ConsCandidate {
-    /// `w_{i}` / `k_{i}`, the id Gate-2 uses.
     pub id: String,
     pub is_web: bool,
-    /// Full URL (web) or `k:{title}|{as_of}` (knowledge); matches the output evidence key.
-    pub key: String,
-    /// The candidate's line in the consolidated state.
     pub line: String,
-    /// Whether today's Gate-2 asks the worth-reading question for it (first six web candidates).
     pub finalist: bool,
-    pub rrf_score: f64,
-    pub native_rank: usize,
-    pub branch_count: usize,
-    pub matched: Vec<usize>,
-    pub primary: String,
 }
 
-/// Exact fused state used by Reflex Search inference and calibration.
+/// Captured evidence and the summary text used to encode it.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct Gate2Context {
+pub struct CalibrationContext {
     pub candidates: Vec<ConsCandidate>,
-    /// Today's summary state text (`Intent: ... Top fused returns (N total): ...`).
     pub summary_text: String,
 }
 

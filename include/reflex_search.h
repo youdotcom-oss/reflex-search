@@ -12,12 +12,12 @@
  *
  * Sans-I/O & metadata `op` strings (available even with `--no-default-features`):
  *   - "tool_contracts"  — project `you-search`, `you-extract`, & `you-calibrate` schemas (`mcp`, `open_ai_chat`, `open_responses`, `anthropic_messages`)
- *   - "search_plan"     — validate controls, privacy and retry eligibility
- *   - "search_reduce"   — select whole passages from one final upstream response
+ *   - "search_plan"     — {args, context?} → one state with primary_body and optional relaxed_fallback_body
+ *   - "search_reduce"   — {state, response} → select passages from the final upstream response
  *   - "extract_plan"    — SSRF validation, PublicPageLru lookup, & upstream extract plan
  *   - "extract_reduce"  — compact H selection with BM25 fallback, intent relevance scoring, & recovery hints
  *   - "calibrate"       — fit a portable custom adapter (`rxp1.*`, under 4 KiB)
- *   - "bm25_window"     — standalone intent-centered BM25 window selection
+ *   - "bm25_window"     — {markdown, intent?, max_chars?, secondary_peak_ratio?} → selected text
  *   - "decide_batch"    — direct `/v1/systemone_batch` evaluation on `S1Engine`
  *   - "list_adapters"   — list built-in model adapter resource descriptors
  *   - "read_adapter"    — read a built-in `reflex://adapters/*` resource
