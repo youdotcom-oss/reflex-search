@@ -8,11 +8,11 @@ If you're **connecting to** an existing remote server, use its authentication fl
 
 Use the [reference server handler](../examples/reflex-mcp-stdio/src/server.rs) as the starting point for MCP framing. Keep the SDK in the server process; you don't need to launch a stdio subprocess for each request. Add your MCP library's Streamable HTTP transport and enforce authentication and authorization in your host before dispatch.
 
-**1. Install and initialize.** For this checkout, use a path dependency (adjust the relative path to your server). SDK 1.1.0 is not yet published.
+**1. Install and initialize.** Add the published SDK to your server:
 
 ```toml
 [dependencies]
-reflex_search = { package = "youdotcom-reflex-search", path = "../reflex-search" }
+reflex_search = { package = "youdotcom-reflex-search", version = "1.1.0" }
 ```
 
 Run the following from the SDK checkout during provisioning. Set `S1_ARTIFACT_DIR` to the installed directory in the serving process as well:
