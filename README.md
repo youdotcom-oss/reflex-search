@@ -7,7 +7,7 @@ Reflex Search is a Rust SDK for adding web evidence tools to an MCP server. Run 
 
 Use Reflex when your agent needs **evidence to answer a question**, not full documents to ingest. You.com performs network retrieval; the SDK selects evidence and reports usage. Your host still decides which calls to make, how much to spend, and how to cite the sources. For unmodified responses or full documents, use the [You.com APIs](https://you.com/docs).
 
-[SDK 1.1.0 is available on crates.io](https://crates.io/crates/youdotcom-reflex-search/1.1.0) and uses [model 1.0.0](https://huggingface.co/youdotcom/reflex-search/tree/071b989676c14798118e88cdbeed01e1eb8d5572).
+The [SDK is available on crates.io](https://crates.io/crates/youdotcom-reflex-search). It uses [model 1.0.0](https://huggingface.co/youdotcom/reflex-search/tree/071b989676c14798118e88cdbeed01e1eb8d5572).
 
 ## Run locally over stdio
 

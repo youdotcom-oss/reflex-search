@@ -12,7 +12,7 @@ Use the [reference server handler](../examples/reflex-mcp-stdio/src/server.rs) a
 
 ```toml
 [dependencies]
-reflex_search = { package = "youdotcom-reflex-search", version = "1.1.0" }
+reflex_search = { package = "youdotcom-reflex-search", version = "1.1.1" }
 ```
 
 Run the following from the SDK checkout during provisioning. Set `S1_ARTIFACT_DIR` to the installed directory in the serving process as well:

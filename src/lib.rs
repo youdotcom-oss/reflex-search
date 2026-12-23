@@ -1,5 +1,5 @@
 //! `reflex-search` — Drop-in Rust SDK and C-ABI shared library (`libreflex_search`) for You.com
-//! `you-search`, `you-extract`, and stateless System-1 `you-calibrate` (`v1.1.0`).
+//! `you-search`, `you-extract`, and stateless System-1 `you-calibrate`.
 
 pub mod adapter;
 pub mod bm25;
