@@ -1,0 +1,46 @@
+name: Bug report
+description: Report incorrect behavior in the Reflex Search SDK or MCP server
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Do not include API keys, adapter tokens, private URLs, or personal data.
+  - type: dropdown
+    id: integration
+    attributes:
+      label: Integration
+      options:
+        - Rust SDK
+        - C ABI
+        - Reference stdio MCP server
+        - Remote MCP server
+        - Other / not sure
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include the SDK/server version or commit SHA, OS, CPU architecture, and MCP client/version if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Include the expected and actual behavior and the affected tool or SDK function.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include a minimal example request or code snippet with sensitive values removed.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output or logs
+      description: Include a redacted error or tool response if available.

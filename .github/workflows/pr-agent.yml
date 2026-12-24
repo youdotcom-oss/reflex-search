@@ -1,0 +1,62 @@
+# Mirrors the agent-skills PR-Agent workflow with Reflex Search review guidance.
+name: PR-Agent Review
+
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened, synchronize]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Review only ready, same-repo PRs from organization owners or members.
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(fromJSON('["OWNER", "MEMBER"]'), github.event.pull_request.author_association) &&
+      github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write # PR descriptions and review summaries can be issue comments.
+    steps:
+      - name: Checkout default-branch review guidance
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Run PR-Agent
+        # A repo can install the workflow before enabling inference credentials.
+        if: ${{ env.OPENAI_KEY != '' }}
+        uses: The-PR-Agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0 # v0.51.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # The You.com Inference Router is OpenAI-compatible.
+          OPENAI_KEY: ${{ secrets.YDC_API_KEY }}
+          OPENAI.API_BASE: "https://api.you.com/v1"
+          CONFIG.MODEL: "openai/qwen4-max"
+          CONFIG.FALLBACK_MODELS: '["openai/glm-5.4"]'
+          # Clip the prompt below the models' context window to leave room for output.
+          CONFIG.MAX_MODEL_TOKENS: "500000"
+          CONFIG.CUSTOM_MODEL_MAX_TOKENS: "1000000"
+          CONFIG.REASONING_EFFORT: "high"
+          CONFIG.ADDITIONAL_REASONING_EFFORT_MODELS: '["openai/qwen4-max", "openai/glm-5.4"]'
+          CONFIG.OUTPUT_RUN_DETAILS: "true"
+          CONFIG.OUTPUT_RUN_COST: "true"
+          GITHUB_ACTION_CONFIG.AUTO_REVIEW: "true"
+          GITHUB_ACTION_CONFIG.AUTO_DESCRIBE: "true"
+          GITHUB_ACTION_CONFIG.AUTO_IMPROVE: "true"
+          GITHUB_ACTION_CONFIG.PR_ACTIONS: '["opened", "reopened", "ready_for_review"]'
+          # Synchronize events use push commands rather than PR_ACTIONS.
+          GITHUB_ACTION_CONFIG.HANDLE_PUSH_TRIGGER: "true"
+          GITHUB_ACTION_CONFIG.PUSH_COMMANDS: '["/describe", "/review"]'
+          PR_REVIEWER.NUM_MAX_FINDINGS: "5"
+          CONFIG.REPO_CONTEXT_FILES: '["CONTRIBUTING.md"]'
+          SKILLS.ENABLED: "true"
+          SKILLS.PATHS: "['.agents/skills/review-guidelines/SKILL.md']"

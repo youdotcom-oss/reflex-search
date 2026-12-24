@@ -1,0 +1,39 @@
+name: Integration request
+description: Request documentation or an example for using Reflex Search in another host
+title: "[Integration]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Do not include credentials, private endpoints, or personal data.
+  - type: input
+    id: host
+    attributes:
+      label: Host or framework
+      description: Name the application, MCP client/server library, or language binding and version.
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Integration path
+      options:
+        - Local stdio MCP
+        - Remote Streamable HTTP MCP
+        - Embedded Rust SDK
+        - C ABI
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: What should the integration cover?
+      description: Describe your use case, what works today, and what example or guidance is missing.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Host documentation or prior art
+      description: Link to relevant public documentation or an existing implementation.
